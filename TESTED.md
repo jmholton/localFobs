@@ -1,0 +1,218 @@
+# Tests (2-3 Dec 2026)
+
+## Version 0.3 (3 Dec)
+
+**Offline test suite** (`tests/`, also on GitHub Actions): 20 tests on a synthetic crystal, all pass. Among them is
+the "one molecule in P1, cut out a vacuum = 0 box" use: the box holds every atom, matches the whole-cell map point
+for point, is at 0 where the envelope is ~0, holds all the electrons, and is cut to one cell when the margin would
+otherwise bring in the molecule's periodic image.
+
+Changes in 0.3:
+- crystal symmetry by default, with P1 / one molecule an option;
+- the solvent-excluded envelope (probe / shrink) replaces the Tc and "surface" masks;
+- phenix.refine input, with settable input labels, and a fallback scale when there is no model column;
+- an mtz output with settable labels and F000;
+- squash on/off, and fcalc / fofc scale factors;
+- add-back from another model or from a vacuum-0 map.
+
+**Self-test, 1u7r A**: ALL PASSED.
+- Default (symmetric) mode:
+  - the Fo-Fc and final maps have the crystal symmetry (max deviation 0);
+  - vacuum mean 0.0000 e/A^3;
+  - the added-back map holds 4 copies of the selection to 3e-4;
+  - the mtz F000 equals the final map's electrons, and the map rebuilt from the mtz correlates 1.0000 with the final
+    map.
+- P1 mode: the final map has no crystal symmetry, and its Fcalc integrates to one copy's electrons (3e-4).
+- P1 box (88 % of this cell): every atom inside; equal to the whole-cell map (max difference 0); vacuum 0.0000;
+  electrons equal to the whole cell's.
+- Lone carbon, B 20: the envelope matches the analytic profile to 1e-4 with probe = shrink = 0. With probe 1.1 and
+  shrink 0.9 it is within 0.015 of p(d + 0.9; 1.7 + 1.1), since the dilation uses interpolated points on spheres.
+  The first version, which took the maximum over grid points, was 0.10 off at the edge on a 0.38 A grid.
+- Synthetic case: scale exact; map error inside the envelope 0.71-0.72 of the model's; slope 0.96. Deleted side
+  chains: 0.36-0.38 come back unmasked, 0.12-0.13 with the default envelope (weight 0.30 there).
+
+**Option matrix**: 15 cases, all ran with finite maps.
+- Inputs: a phenix.refine output (a 1aho re-refinement, PDB and mmCIF model; its 4690 H were kept, and it has 22
+  altloc letters A-V) and PDB-REDO 1u7r.
+- Columns were found automatically: F-obs-filtered / SIGF-obs-filtered / F-model / PHIF-model / R-free-flags
+  (phenix), FP / SIGFP / FC_ALL / PHIC_ALL / FREE (PDB-REDO).
+- Every option was run once:
+  - P1 one chain;
+  - no squash;
+  - scale factors (0.5 x Fcalc halves the vacuum rms: 0.0093 vs 0.0186);
+  - soft envelope (probe 1.4, shrink 0.6, B+20, H included);
+  - no probe/shrink;
+  - waters all;
+  - an mtz with Fobs only (fallback scale: R 0.159 against 0.145 with the F-model scale);
+  - labels given (F-obs instead of F-obs-filtered);
+  - output labels (F / SIGF / PHI / FreeR_flag, no F000);
+  - add-back of a map (the default run's own Fcalc map: identical result);
+  - add-back of another model file.
+- Vacuum mean 0.0000-0.0004 e/A^3 in every squashed case.
+- The 1aho run's R against our model (0.145 / 0.158) is above phenix's own (0.092 / 0.108). That run was refined
+  with a non-standard bulk-solvent model, which a flat bulk mask cannot reproduce.
+- Time: 10-110 s per case. The many-altloc 1aho model with mask_b_add 20 took 314 s, because the envelope loops over
+  every altloc letter.
+
+**On a Linux cluster node** (python 3.11, gemmi 0.7.5, numpy 2.4, no CCP4 library): the self-test gave ALL PASSED,
+with the same numbers as on the laptop.
+
+Not yet re-run with 0.3: the 75-entry spreadsheet and the two-environment cluster battery (below, v0.1).
+
+## Version 0.2
+
+**Version 0.2 (3 Dec):** the mask is now the surface probability (van der Waals spheres blurred by each atom's B,
+weighted by occupancy). It was checked locally: the self-test on 1u7r passes, and the synthetic case was run with
+each mask option on 1u7r and 5jud (table below). The cluster battery and the 75-entry run below are from version 0.1,
+which had the Tc_maskify mask (tc_b 50, weight stretched 0.1-0.9). The mask changes only the weight on Fo-Fc, so
+the scale, R and electron-count results carry over.
+
+Version 0.1's mask also counted the atoms without altlocs as one more conformer in entries that have altlocs: numpy
+turns gemmi's no-altloc '\0' into ''. That made the weight too high around alternate conformers. Fixed in 0.2, for
+`mask='tc'` too.
+
+| synthetic case (5 % of side chains deleted) | 1u7r: weight at deleted / recovered | 5jud: weight / recovered |
+|---|---|---|
+| no mask (model + whole Fo-Fc) | - / 0.38 | - / 0.33 |
+| surface (default) | 0.15 / 0.07 | 0.25 / 0.08 |
+| surface, mask_pad 0.5 | 0.31 / 0.14 | 0.48 / 0.16 |
+| surface, mask_pad 1.0 | 0.55 / 0.23 | 0.74 / 0.24 |
+| tc, tc_b 50 | 0.28 / 0.12 | 0.44 / 0.15 |
+| tc, tc_b 100 | 0.77 / 0.32 | 0.86 / 0.29 |
+
+The synthetic case is run without H, so its surface mask is tighter than in a normal run, which adds riding H.
+
+## Self-test (`python -m localFobs.selftest <id> <chain>`)
+
+Checks on a real entry:
+- symmetry expansion round trip, F -> map -> F (exact to 3e-7 in P 21 21 21, P 31 2 1, P 61, P 41, I 4);
+- the expanded Fo-Fc has the crystal symmetry, and the final map does not;
+- a lone carbon atom's mask matches the analytic inside-probability at its centre, 1.5 A and 3 A (to 1e-4);
+- riding H were added;
+- the molecule's Fcalc integrates to its electrons;
+- every map is finite, and the boxed map was written.
+
+Synthetic truth test:
+- truth = the entry's protein; data = |Fcalc(truth) + bulk| times a known anisotropic scale;
+- "refined" model = the truth shaken 0.25 A rms with 5 % of its side chains deleted;
+- localFobs must recover the scale exactly, move the map toward the truth inside the mask, and keep the absolute scale (slope 1).
+
+## Cluster battery (version 0.1): 72 tasks under each of two environments, all ran
+- python 3.11.15 + gemmi 0.7.5 + numpy 2.4.6;
+- python 3.9.23 + gemmi 0.7.3 + numpy 1.26.4;
+- no CCP4 monomer library: the needed residue files were fetched on demand, 5 MB for all 75 entries;
+- the two environments gave identical numbers.
+
+Synthetic test on 12 entries (0.89-2.8 A; P1, P 21 21 21, P 21 3, P 41, P 31 2 1, P 61, P 63, P 63 2 2, P 65 2 2, C 2, I 4, P 42 21 2):
+- **Scale:** recovered exactly (k_fit / k_true = 1.0000).
+- **Map error** inside the mask: 0.60-0.75 of the model's alone.
+- **Absolute-scale slope:** 0.95-1.01.
+- **Deleted side chains:** model + the whole Fo-Fc brings back 0.35-0.42 of their density. After the default mask (tc_b 50) it is 0.07-0.28, because the mask weight at those atoms is only 0.14-0.63. At tc_b 100 it is 0.22-0.37. The deletion (1.6-2.1 % of the electrons) is larger than in any real test chain but one: 61 of the 75 have no truncated side chain, and only 3t94 E lacks more than 1.1 % (3.1 %). The density is nearly complete too. Within 5 Å of the molecule, the default mask removes 29 % (median) of the significant positive Fo-Fc but about as much negative. The unpaired excess is 0.31 % of the molecule's electrons, all of it 2.4 Å or more from the protein, where unmodelled waters also sit.
+- **Exception:** 9mzb (2.8 A, median B 98) brings back only 0.04, unmasked too, although the scale, map-error and slope checks pass. Not explained.
+
+Option matrix, 14 options x 4 entries (1u7r, 2q3g with 3 altlocs, 3t94 chain E, 5sop with a ligand missing from the library):
+- every map is finite;
+- the Fcalc map integrates to the molecule's electrons;
+- waters `chain` / `near` and `ligands` add what they should;
+- `hydrogens=no` gives 0 H, the rest give the full H count;
+- `box_margin=0` drops the boxed files.
+
+Grid convergence, sample_rate 3 vs 4 at the molecule's atoms: 5-7 % relative difference, the same as for the molecule's Fcalc alone. So it is trilinear interpolation on the coarser grid, not the method. R is unchanged.
+
+## The 75 entries in examples/proteins-pre.csv (version 0.1)
+
+Run without a CCP4 library (monomer files fetched on demand), with python 3.11 / gemmi 0.7.5:
+- all 75 ran, at most 74 s each;
+- riding H added to all 75;
+- TLS added for 17;
+- R ours - R refmac: median 0.005.
+
+Columns:
+- **R ours**: R-work of Fo/k against the subtracted model (our atoms + H + TLS choice, refmac's bulk).
+- **R refmac**: R-work of FP against PDB-REDO's FC_ALL.
+- **R_fit**: our Fcalc of the deposited model against FC_ALL at d <= 3 A.
+
+"check" = R_fit > 0.06 or R ours more than 0.02 above refmac's.
+- Something in the deposited model differs from what refmac used. Not explained for 2igt, 3hyn, 5d7f, 5imv, 8vq1, 9mzb and 6dur.
+- Three ligands get no H (not in the library): RYI (5sop), WY6 (7frd), A1AQS (9bn8).
+- PDB-REDO mtz files can lack a few of the lowest-resolution reflections (beamstop): 7 for 9mzb, 3 for 2df6. In a solvent-free model those carry a large share of the power, 34 % for 9mzb. Only the Fo-Fc part lacks them; the added-back Fcalc is complete.
+
+| entry | chain | d_min | TLS | H | R ours | R refmac | R_fit | note |
+|---|---|---|---|---|---|---|---|---|
+| 1cjr | A | 2.170 | - | 869 | 0.2124 | 0.2037 | 0.0289 |  |
+| 1ckb | A | 1.904 | - | 516 | 0.1865 | 0.1841 | 0.0164 |  |
+| 1ddv | A | 1.899 | - | 870 | 0.2064 | 0.1991 | 0.0414 |  |
+| 1u7r | A | 1.150 | - | 1330 | 0.1313 | 0.1286 | 0.0319 |  |
+| 1u7s | A | 1.400 | in B | 1284 | 0.1864 | 0.1851 | 0.0335 |  |
+| 1vme | B | 1.803 | in B | 6809 | 0.1488 | 0.1445 | 0.0352 |  |
+| 2a26 | A | 1.152 | - | 1400 | 0.1577 | 0.1563 | 0.0269 |  |
+| 2bwd | A | 1.150 | - | 2844 | 0.1198 | 0.1152 | 0.0313 |  |
+| 2df6 | A | 1.300 | added | 1142 | 0.1721 | 0.1686 | 0.0388 |  |
+| 2e7z | A | 1.260 | added | 7654 | 0.1439 | 0.1363 | 0.0542 |  |
+| 2i6h | B | 1.751 | in B | 3060 | 0.1677 | 0.1578 | 0.0641 | check |
+| 2igt | A | 1.892 | in B | 8239 | 0.1924 | 0.1461 | 0.1841 | check |
+| 2izr | A | 1.301 | - | 2672 | 0.1316 | 0.1279 | 0.0306 |  |
+| 2o1a | A | 1.601 | in B | 1119 | 0.1755 | 0.1619 | 0.0678 | check |
+| 2p97 | A | 1.650 | in B | 3513 | 0.1637 | 0.1564 | 0.0517 |  |
+| 2q3g | A | 1.110 | - | 1482 | 0.1296 | 0.1220 | 0.0344 |  |
+| 2qcv | A | 1.900 | added | 2716 | 0.1536 | 0.1471 | 0.0427 |  |
+| 2xlw | A | 1.165 | - | 1213 | 0.1641 | 0.1597 | 0.0274 |  |
+| 2yl0 | A | 0.900 | - | 1237 | 0.1379 | 0.1360 | 0.0373 |  |
+| 2ynt | B | 1.598 | - | 5311 | 0.1669 | 0.1646 | 0.0310 |  |
+| 3azy | A | 1.649 | added | 7553 | 0.1311 | 0.1254 | 0.0254 |  |
+| 3dt2 | A | 1.498 | in B | 5206 | 0.1439 | 0.1404 | 0.0312 |  |
+| 3h87 | C | 1.491 | added | 3483 | 0.1433 | 0.1342 | 0.0378 |  |
+| 3hvv | A | 1.750 | in B | 1309 | 0.1517 | 0.1484 | 0.0391 |  |
+| 3hyn | A | 1.200 | - | 1693 | 0.1421 | 0.1124 | 0.0902 | check |
+| 3i7m | A | 1.456 | added | 1171 | 0.1694 | 0.1605 | 0.0601 | check |
+| 3iac | A | 2.224 | in B | 11220 | 0.1507 | 0.1421 | 0.0520 |  |
+| 3l4p | A | 1.450 | added | 7374 | 0.1137 | 0.1100 | 0.0283 |  |
+| 3ohe | A | 1.200 | added | 2583 | 0.1265 | 0.1228 | 0.0281 |  |
+| 3t94 | E | 1.452 | - | 14305 | 0.1443 | 0.1408 | 0.0249 |  |
+| 3ugc | A | 1.340 | - | 2384 | 0.1329 | 0.1296 | 0.0272 |  |
+| 3v3s | A | 1.900 | in B | 4394 | 0.1528 | 0.1487 | 0.0235 |  |
+| 4gmu | A | 1.201 | in B | 5156 | 0.1708 | 0.1691 | 0.0331 |  |
+| 4npu | B | 1.501 | in B | 1660 | 0.1916 | 0.1886 | 0.0352 |  |
+| 4ole | B | 2.520 | in B | 4004 | 0.1774 | 0.1636 | 0.0632 | check |
+| 5a71 | A | 0.910 | - | 4958 | 0.1228 | 0.1221 | 0.0224 |  |
+| 5d7f | B | 1.300 | added | 1786 | 0.2014 | 0.1633 | 0.0388 | check |
+| 5g51 | A | 1.450 | added | 1410 | 0.1534 | 0.1438 | 0.0415 |  |
+| 5i09 | A | 1.439 | in B | 3053 | 0.1598 | 0.1569 | 0.0405 |  |
+| 5imv | A | 1.050 | - | 1410 | 0.1629 | 0.1290 | 0.1176 | check |
+| 5jud | A | 2.590 | in B | 2205 | 0.1893 | 0.1799 | 0.0299 |  |
+| 5mc8 | A | 1.180 | - | 3245 | 0.1482 | 0.1437 | 0.0441 |  |
+| 5mhx | A | 1.500 | added | 3852 | 0.1045 | 0.0970 | 0.0345 |  |
+| 5nvj | A | 1.181 | - | 949 | 0.1821 | 0.1822 | 0.0640 | check |
+| 5rbr | A | 0.899 | - | 3269 | 0.1327 | 0.1198 | 0.0649 | check |
+| 5sop | A | 1.050 | - | 3698 | 0.1588 | 0.1495 | 0.0389 |  |
+| 5suj | B | 2.356 | in B | 6066 | 0.1913 | 0.1785 | 0.0416 |  |
+| 5v2m | A | 1.989 | in B | 2626 | 0.1799 | 0.1755 | 0.0243 |  |
+| 6b8t | A | 1.850 | in B | 2900 | 0.1538 | 0.1490 | 0.0510 |  |
+| 6b8x | A | 1.740 | in B | 3021 | 0.1608 | 0.1460 | 0.0984 | check |
+| 6cyh | A | 1.486 | in B | 3463 | 0.1543 | 0.1481 | 0.0363 |  |
+| 6dur | A | 1.800 | in B | 8297 | 0.1881 | 0.1951 | 0.1005 | check |
+| 6i42 | A | 1.379 | - | 1453 | 0.1521 | 0.1353 | 0.0349 |  |
+| 6jf2 | B | 2.000 | in B | 2210 | 0.1761 | 0.1656 | 0.0402 |  |
+| 6ni5 | B | 1.300 | added | 4998 | 0.1374 | 0.1326 | 0.0533 |  |
+| 6ni6 | A | 1.201 | added | 4589 | 0.1614 | 0.1606 | 0.0324 |  |
+| 6qqf | A | 1.950 | in B | 1104 | 0.1591 | 0.1537 | 0.0265 |  |
+| 6rp1 | C | 1.490 | - | 6579 | 0.1359 | 0.1353 | 0.0275 |  |
+| 6s7n | A | 1.200 | added | 1008 | 0.1512 | 0.1492 | 0.0312 |  |
+| 6yvm | A | 1.250 | - | 2512 | 0.1300 | 0.1213 | 0.0455 |  |
+| 7abt | A | 1.309 | - | 1386 | 0.2006 | 0.1930 | 0.0566 |  |
+| 7avg | A | 1.000 | - | 1272 | 0.1308 | 0.1236 | 0.0190 |  |
+| 7ec8 | A | 1.347 | - | 4181 | 0.1663 | 0.1560 | 0.0469 |  |
+| 7frd | A | 1.000 | - | 3331 | 0.1597 | 0.1553 | 0.0335 |  |
+| 7p6m | A | 0.890 | - | 1262 | 0.1772 | 0.1815 | 0.0247 |  |
+| 7r7w | A | 1.171 | - | 3141 | 0.1367 | 0.1267 | 0.0490 |  |
+| 7z0e | P | 1.220 | - | 3530 | 0.1639 | 0.1620 | 0.0212 |  |
+| 8a4a | A | 2.520 | in B | 3126 | 0.2013 | 0.1961 | 0.0686 | check |
+| 8vpw | A | 1.300 | added | 2051 | 0.1361 | 0.1231 | 0.0474 |  |
+| 8vq1 | A | 1.300 | - | 2029 | 0.1810 | 0.1341 | 0.0580 | check |
+| 8z76 | C | 1.800 | in B | 10859 | 0.1710 | 0.1666 | 0.0357 |  |
+| 9b22 | B | 1.300 | added | 3369 | 0.1650 | 0.1616 | 0.0367 |  |
+| 9bn8 | A | 1.350 | added | 3466 | 0.1264 | 0.1191 | 0.0306 |  |
+| 9mzb | A | 2.799 | in B | 1283 | 0.2761 | 0.2860 | 0.1683 | check |
+| 9n55 | A | 1.653 | in B | 1463 | 0.2078 | 0.2063 | 0.0704 | check |
+
+TLS: `added` = the cif's TLS added to its residual B-factors; `in B` = has TLS but the cif's B already matched FC_ALL better; `-` = no TLS.

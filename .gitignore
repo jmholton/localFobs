@@ -1,0 +1,18 @@
+# private working notes and cluster scripts (local layout, not for the public repo)
+CLAUDE.md
+remote/
+tests_local/
+
+# outputs and downloads
+localFobs_out/
+selftest_out/
+pdbredo/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/

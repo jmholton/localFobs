@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "localFobs"
+version = "0.3.0"
+description = "Edited absolute-scale electron density (vacuum 0) and its structure factors from PDB-REDO, refmac or phenix.refine files"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "James Holton"}]
+requires-python = ">=3.9"
+dependencies = ["gemmi>=0.7", "numpy"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/jmholton/localFobs"
+
+[project.scripts]
+localFobs = "localFobs.__main__:main"
+
+[tool.setuptools]
+packages = ["localFobs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["network: needs internet (PDB-REDO, monomer library)"]
