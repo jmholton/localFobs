@@ -11,6 +11,14 @@ Input: a refined model and its data, either a PDB-REDO entry (fetched for you) o
 output. By default the output keeps the crystal's symmetry. For SampleWorks-style maps of one molecule with no
 symmetry mates, ask for P1 (`p1=True`).
 
+![How localFobs builds its map](docs/how_it_works.png)
+
+*How it works, on one molecule of 1u7r (1.15 Å).* (a) The crystal's observed density holds the chosen molecule,
+its neighbours and waters. (b) Subtracting every atom's Fcalc leaves Fo − Fc over the whole cell. (c) The envelope
+is 1 inside the chosen molecule and 0 outside. (d) Multiplying by it keeps Fo − Fc only near the molecule. (e) The
+molecule's own Fcalc, with F000, has nothing around it (vacuum = 0). (f) Their sum is the final map. Details are in
+[How it works](#how-it-works); `docs/make_figure.py` draws the figure.
+
 ## Install (Python only, no shell scripting needed)
 
 You need Python ≥ 3.9 with two packages, `gemmi` (crystallography) and `numpy`. Straight from GitHub:

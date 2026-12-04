@@ -7,6 +7,7 @@ tests_local/
 localFobs_out/
 selftest_out/
 pdbredo/
+docs/figure_work/
 
 # python
 __pycache__/

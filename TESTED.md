@@ -47,7 +47,39 @@ Other checks:
 - **Offline suite:** 29 tests in 8.5 s. The altloc, partial-occupancy, symmetry and special-position tests now run
   with both methods. New: the fast envelope's 0.5 point is at 1.9 A for B 0, 20 and 80, and 1 % solvent sits at a
   B = 0 centre.
-- **Not re-run with 0.4.0:** the 75 entries and the cluster battery, whose numbers are for the probe envelope.
+- **GitHub Actions:** all 10 jobs passed (Linux, macOS, Windows; Python 3.9-3.13; the 1u7r self-test).
+
+Re-run with 0.4.0 on the cluster, compared with the same runs under 0.3 (probe envelope) [measured]:
+- **The 75 entries:** 75/75 ran in each mode, as with 0.3.
+  - R_work, R_free, R_fit, the electrons in the selection and the electrons added back are identical to 0.3. These
+    don't depend on the envelope.
+  - Mean weight: P1 median 0.069 (0.3: 0.070); symmetric 0.505 (0.3: 0.515). The per-entry change is −0.04 to
+    +0.04.
+  - Vacuum: mean |mean| ≤ 0.0007 e/Å³. The rms is slightly lower than with 0.3 on every entry: P1 median 0.0041
+    (0.3: 0.0044), symmetric 0.0102 (0.0114).
+  - Time per entry, P1: median 36 s (0.3: 51 s), total 98 min (128 min). Symmetric: median 51 s (129 s), total
+    149 min (250 min). The slowest are 4gmu in P1 at 601 s and 2yl0 symmetric at 552 s; under 0.3 the slowest
+    took 774 s and 929 s.
+- **The battery:** 183 tasks (179 + the `envelope_probe` option on 4 entries) under each of two pythons, 0 errors,
+  276 numbers identical between the two.
+  - 92 option runs: all finite, electrons added back within 0.0003, vacuum |mean| ≤ 0.0031.
+  - P1 box checks: all pass, both the 60 in the self-test runs and those on all 75 spreadsheet entries, as with 0.3.
+  - Grid sample rate 3 vs 4: unchanged (0.055-0.066).
+  - The only failing check is still 9mzb's low recovery by the whole Fo − Fc (0.038). It fails the same way with
+    0.3, because that entry's Fo − Fc holds almost none of the deleted side chains.
+- **Synthetic truth test, 12 entries,** fast (0.4.0) vs probe (0.3), default settings with the free set included:
+
+  | | err ratio | weight at deleted | recovered |
+  |---|---|---|---|
+  | 11 entries (all but 9mzb) | 0.615-0.721 vs 0.604-0.728; per entry −0.008 to +0.011 | 0.31-0.58 vs 0.26-0.57 | 0.116-0.253 vs 0.100-0.252 |
+  | 9mzb | 0.874 vs 0.821 | 0.46 vs 0.30 | 0.030 vs 0.028 |
+
+  - The fast envelope sits wider at the deleted atoms and brings back as much or more of them on every entry.
+  - On 9mzb that extra width only keeps noise.
+  - With the free set excluded, the numbers move the same way.
+  - The wide setting (probe 1.4, shrink 0.6, B + 20) widens the fast envelope more than the probe one: weight
+    0.65-0.80 (0.50-0.72); recovered +0.01 to +0.06; err ratio +0.006 to +0.020 on the 11 entries and +0.06 on
+    9mzb.
 
 ## Version 0.3.1 (3 Dec): faster envelope, same numbers
 
