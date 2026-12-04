@@ -34,6 +34,9 @@ def build_parser(prog='localFobs'):
     g.add_argument('--fcalc-scale', type=float, default=1.0, help='multiplies the added-back density (default 1)')
     g.add_argument('--free', choices=['exclude', 'include'], default='exclude', help='free set in the Fo-Fc')
     g = p.add_argument_group('envelope (the weight on Fo-Fc)')
+    g.add_argument('--envelope', choices=['fast', 'probe'], default='fast',
+                   help='fast: Tc_maskify-style pseudo-atoms (default, seconds); probe: solvent-excluded surface with '
+                   'the probe rolled (narrow crevices filled; minutes on a big cell)')
     g.add_argument('--probe', type=float, default=1.1, help='solvent probe radius, A (default 1.1)')
     g.add_argument('--shrink', type=float, default=0.9, help='shrink radius, A (default 0.9)')
     g.add_argument('--mask-b-add', type=float, default=0.0, help='A^2 added to every B for the envelope (default 0)')
@@ -76,7 +79,7 @@ def kwargs_from(a):
                 fobs_label=a.fobs_label, sigf_label=a.sigf_label, fcalc_label=a.fcalc_label,
                 phicalc_label=a.phicalc_label, free_label=a.free_label, free_value=a.free_value,
                 waters=a.waters, water_dist=a.water_dist, ligands=a.ligands, squash=a.squash,
-                fofc_scale=a.fofc_scale, fcalc_scale=a.fcalc_scale, free=a.free, probe=a.probe, shrink=a.shrink,
+                fofc_scale=a.fofc_scale, fcalc_scale=a.fcalc_scale, free=a.free, envelope=a.envelope, probe=a.probe, shrink=a.shrink,
                 mask_b_add=a.mask_b_add, mask_hydrogens=a.mask_hydrogens, mask_lo=a.mask_lo, mask_hi=a.mask_hi,
                 addback_model=a.addback_model, addback_map=a.addback_map, fcalc_dmin=a.fcalc_dmin,
                 box_margin=a.box, write_all=not a.final_only,

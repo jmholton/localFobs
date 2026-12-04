@@ -1,4 +1,53 @@
-# Tests (2-3 Dec 2026)
+# Tests (2-4 Dec 2026)
+
+## Version 0.4.0 (4 Dec): a fast default envelope
+
+The default envelope is now `envelope='fast'`, the recipe of Tc_maskify. Each atom's solvent is
+exp(−w ρ_Tc(x; B₀ + B)): gemmi puts the pseudo-atoms on the grid, and there is no dilation. B₀ gives 1 % solvent at
+the centre of a B = 0 atom, and w puts the 0.5 point at vdW + probe − shrink. Occupancy, altloc and symmetry are
+handled as in the probe envelope (shared code). The 0.3 envelope stays as `envelope='probe'`.
+
+Speed and memory, one cluster node, whole runs [measured]:
+
+| entry | mode | 0.3 | 0.3.1 (probe) | 0.4.0 (fast) |
+|---|---|---|---|---|
+| 3t94 E | P1 + box | 3610 s, 12.9 GB | 186 s, 7.9 GB | 23 s, 1.5 GB |
+| 3t94 E | symmetric | 2531 s, 15.8 GB | 290 s, 9.2 GB | 25 s, 1.3 GB |
+| 6rp1 C | P1 + box | 3356 s, 17.4 GB | 186 s, 10.4 GB | 22 s, 1.6 GB |
+| 3h87 C | P1 + box | 1664 s, 8.1 GB | 86 s, 4.7 GB | 11 s, 0.8 GB |
+| 3dt2 A | P1 + box | - | 174 s, 3.8 GB | 12 s, 0.8 GB |
+| 2i6h B | P1 + box | 518 s, 2.0 GB | 45 s, 1.3 GB | 4 s, 0.3 GB |
+| 2i6h B | symmetric | 412 s, 3.4 GB | 50 s, 1.5 GB | 4 s, 0.2 GB |
+
+Fast vs probe envelope, local [measured]:
+
+| | 1u7r sym | 1u7r P1 | 2i6h sym | 2i6h P1 |
+|---|---|---|---|---|
+| envelope time, fast / probe | 1.9 / 10.1 s | 1.5 / 7.3 s | 1.8 / 45.7 s | 0.6 / 21.7 s |
+| mean weight, fast / probe | 0.678 / 0.716 | 0.173 / 0.176 | 0.576 / 0.608 | 0.072 / 0.074 |
+| correlation | 0.966 | 0.990 | 0.981 | 0.992 |
+| mean abs. difference in the edge band (0.05-0.95) | 0.104 | 0.102 | 0.099 | 0.094 |
+| fast - probe in the edge band, 5 / 50 / 95 % | -0.27 / -0.01 / 0.16 | -0.23 / 0.04 / 0.18 | -0.26 / 0.01 / 0.15 | -0.22 / 0.03 / 0.15 |
+
+The probe envelope fills crevices narrower than the probe, between molecules too. That is where the fast one is
+lower, by at most 0.5.
+
+Synthetic truth test, P1, free set included [measured]:
+
+| | err ratio | slope | weight at deleted | recovered (unmasked) |
+|---|---|---|---|---|
+| 1u7r fast | 0.704 | 0.965 | 0.34 | 0.142 (0.381) |
+| 1u7r probe | 0.707 | 0.965 | 0.30 | 0.129 (0.381) |
+| 2i6h fast | 0.665 | 0.980 | 0.26 | 0.102 (0.364) |
+| 2i6h probe | 0.666 | 0.981 | 0.20 | 0.079 (0.364) |
+
+Other checks:
+- **Self-test, 1u7r:** ALL PASSED in 59 s. Its new lone-carbon checks compare the fast envelope with its formula at
+  0, 1.85 and 2.96 A; the difference is 0.0000.
+- **Offline suite:** 29 tests in 8.5 s. The altloc, partial-occupancy, symmetry and special-position tests now run
+  with both methods. New: the fast envelope's 0.5 point is at 1.9 A for B 0, 20 and 80, and 1 % solvent sits at a
+  B = 0 centre.
+- **Not re-run with 0.4.0:** the 75 entries and the cluster battery, whose numbers are for the probe envelope.
 
 ## Version 0.3.1 (3 Dec): faster envelope, same numbers
 

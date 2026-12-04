@@ -96,8 +96,20 @@ def lone_atom_checks(cell, size):
     sig = np.sqrt(20 / (8 * np.pi ** 2))
     step = cell.a / size[0]
     checks = []
+    # the fast envelope: 1 - exp(-w rho(d; B)) with the 0.5 point at vdW + probe - shrink = 1.9 A
+    w, _ = sm.envelope_mask(st, size, method='fast')
+    gw = _grid(w, cell)
+    B = float(sm._pseudo_b0([1.9])[0]) + 20
+    wt = np.log(2) / float(sm._pseudo_rho(1.9, B))
+    for target in (0.0, 1.9, 3.0):
+        nn = int(round(target / step))
+        p = cell.orthogonalize(gemmi.Fractional(*[round(0.3 * n) / n + (nn / size[0] if i == 0 else 0)
+                                                  for i, n in enumerate(size)]))
+        r = p.dist(at.pos)
+        dev = abs(gw.interpolate_value(p) - (1 - np.exp(-wt * float(sm._pseudo_rho(r, B)))))
+        checks.append(('lone C atom, fast envelope: %.2f A away vs formula (difference)' % r, dev, dev < 1e-3))
     # without probe and shrink: the blurred vdW sphere itself, exact
-    w, _ = sm.envelope_mask(st, size, probe=0.0, shrink=0.0)
+    w, _ = sm.envelope_mask(st, size, probe=0.0, shrink=0.0, method='probe')
     gw = _grid(w, cell)
     for target in (0.0, 1.5, 3.0):
         nn = int(round(target / step))
@@ -107,7 +119,7 @@ def lone_atom_checks(cell, size):
         dev = abs(gw.interpolate_value(p) - float(sm.p_inside_sphere(r, 1.7, sig)))
         checks.append(('lone C atom, no probe/shrink: envelope %.2f A away vs analytic (difference)' % r, dev, dev < 1e-3))
     # with the default probe 1.1 / shrink 0.9: p(d + shrink; vdW + probe), up to interpolation on the grid
-    w, _ = sm.envelope_mask(st, size)
+    w, _ = sm.envelope_mask(st, size, method='probe')
     gw = _grid(w, cell)
     for target in (1.0, 2.0, 3.0):
         nn = int(round(target / step))
@@ -174,7 +186,7 @@ def basic_checks(pdb_id='1u7r', chain='A', workdir='selftest_out', download_dir=
 
 def synthetic_test(pdb_id='1u7r', chain='A', shake=0.25, delete_frac=0.05, seed=0, free='include',
                    workdir='selftest_out', download_dir='pdbredo', k_sol=0.40, B_sol=50.0, probe=1.1, shrink=0.9,
-                   mask_b_add=0.0):
+                   mask_b_add=0.0, envelope='fast'):
     rng = np.random.default_rng(seed)
     cif, mtz_path = sm.fetch_pdbredo(pdb_id, download_dir)
     data = sm.read_reflections(mtz_path)
@@ -230,7 +242,7 @@ def synthetic_test(pdb_id='1u7r', chain='A', shake=0.25, delete_frac=0.05, seed=
 
     res = sm.run(cif=cif_m, mtz=mtz_m, chain=chain, p1=True, outdir=os.path.join(workdir, 'synthetic'),
                  hydrogens='no', tls='no', free=free, verbose=False, write_all=False, mtz_out=False,
-                 download_dir=download_dir, probe=probe, shrink=shrink, mask_b_add=mask_b_add)
+                 download_dir=download_dir, envelope=envelope, probe=probe, shrink=shrink, mask_b_add=mask_b_add)
     s = res['summary']
     size = tuple(s['grid'])
     ratio = res['reflections']['k'] / k_true
@@ -259,8 +271,8 @@ def synthetic_test(pdb_id='1u7r', chain='A', shake=0.25, delete_frac=0.05, seed=
     snr = float((vt - vm).mean() / err_model) if len(deleted) else 0.0
     info = dict(weight_at_deleted=w_del, recovered=recovered, recovered_unmasked=recovered_open, deleted_snr=snr,
                 err_ratio=err_final / err_model, err_ratio_unmasked=err_open / err_model, slope=slope, probe=probe,
-                shrink=shrink, mask_b_add=mask_b_add)
-    label = 'envelope probe %g shrink %g B+%g' % (probe, shrink, mask_b_add)
+                shrink=shrink, mask_b_add=mask_b_add, envelope=envelope)
+    label = '%s envelope probe %g shrink %g B+%g' % (envelope, probe, shrink, mask_b_add)
     checks = [
         ('scale recovered: median k_fit / k_true', float(np.median(ratio)), abs(np.median(ratio) - 1) < 0.02),
         ('scale recovered: 5-95 % range of k_fit / k_true', float(np.percentile(ratio, 95) - np.percentile(ratio, 5)),

@@ -118,6 +118,7 @@ All are keyword arguments of `localFobs.run` and options of the command line (`w
 
 | option | default | what it does |
 |---|---|---|
+| `envelope` | `'fast'` | `'fast'`: smooth pseudo-atoms in the style of Tc_maskify (seconds). `'probe'`: the solvent-excluded surface with the probe rolled, which also fills crevices narrower than the probe (minutes on a big cell) |
 | `probe` | `1.1` | solvent probe radius, Å (as in bulk-solvent masks) |
 | `shrink` | `0.9` | shrink radius, Å. A lone atom's envelope ends near vdW + probe − shrink (1.9 Å for carbon) |
 | `mask_b_add` | `0` | Å² added to every atom's B for the envelope: a softer, wider edge |
@@ -223,22 +224,28 @@ flags are copied from the matching input reflection.
    the bulk solvent at low resolution (used only at d > 3 Å, tapered from 5 Å). So the atoms subtracted here are
    the atoms added back. Free-set reflections are left out; unmeasured ones are zero.
 5. **The Fo − Fc map** over the whole unit cell, in e/Å³, from the coefficients and every symmetry operator.
-6. **The envelope**: the probability that a point is inside the solvent-excluded surface of the selected atoms (and,
-   by default, of their symmetry copies). It is the bulk-solvent mask of refinement programs, made probabilistic.
-   - Every atom (heavy atoms by default) is a sphere of radius vdW + probe: the region a solvent probe's centre
-     cannot enter. vdW radii: C 1.70, N 1.55, O 1.52, S 1.80 Å.
-   - Its position is uncertain: Gaussian with σ² = B/8π² per axis. The chance that a point is inside that sphere is
-     the sphere blurred by that Gaussian (an exact formula).
-   - The atom is present with probability equal to its occupancy. Atoms are independent, so
-     P = 1 − Π_i (1 − occ_i p_i).
-   - Alternate conformers are not independent, since only one is there at a time, and an atom with no altloc is in
-     all of them. P_L is computed for each altloc letter L (shared atoms + L's atoms), then the letters are mixed by
-     their local occupancy Q_L: P = Σ_L Q_L P_L + (1 − Σ_L Q_L) P_shared. Atoms with no altloc but partial occupancy
-     (a partial ligand) are one more such set.
-   - Then the probe rolls back: solvent = the maximum of (1 − P) within the shrink radius of each point, and
-     envelope = 1 − solvent. For a lone atom the edge ends up near vdW + probe − shrink. Crevices too narrow for the
-     probe stay inside the envelope.
-   - Well-ordered atoms give a sharp edge, disordered ones a soft, wide one.
+6. **The envelope**: the probability that a point is inside the selected atoms (and, by default, their symmetry
+   copies), like the bulk-solvent mask of refinement programs but soft. Heavy atoms by default; vdW radii C 1.70,
+   N 1.55, O 1.52, S 1.80 Å. Both methods put a lone atom's 0.5 point near vdW + probe − shrink (1.9 Å for carbon).
+   - **Combining atoms (both methods).** Atom i leaves solvent 1 − p_i(x) and is present with probability equal to
+     its occupancy. Atoms are independent, so P = 1 − Π_i (1 − occ_i p_i).
+   - **Alternate conformers (both methods).** They are not independent, since only one is there at a time, and an
+     atom with no altloc is in all of them. P_L is computed for each altloc letter L (shared atoms + L's atoms), then
+     the letters are mixed by their local occupancy Q_L: P = Σ_L Q_L P_L + (1 − Σ_L Q_L) P_shared. Atoms with no
+     altloc but partial occupancy (a partial ligand) are one more such set.
+   - **`envelope='fast'` (default)**, the recipe of J. Holton's Tc_maskify. Each atom's solvent is
+     exp(−w_i ρ_i(x)), where ρ_i is a smooth pseudo-atom (technetium's form factor) at B = B₀ + the atom's B.
+     B₀ makes a B = 0 atom leave 1 % solvent at its centre, as Tc_maskify did; w_i puts the 0.5 point at
+     vdW + probe − shrink. The log-solvent is then a sum of atom densities, which gemmi computes in C++ in seconds.
+     Mobile atoms get a softer, wider edge. No probe is rolled: a gap fills as far as its neighbours' tails add up.
+   - **`envelope='probe'`**, the solvent-excluded surface made probabilistic. Each atom is a sphere of radius
+     vdW + probe, the region a solvent probe's centre cannot enter. Its position is Gaussian with σ² = B/8π² per
+     axis, so p_i is the sphere blurred by that Gaussian (an exact formula). Then the probe rolls back: solvent = the
+     maximum of (1 − P) within the shrink radius of each point, and envelope = 1 − solvent. Crevices too narrow for
+     the probe stay inside the envelope. This takes minutes on a big cell.
+   - **How they differ.** On 1u7r and 2i6h the two correlate at 0.97–0.99. In the edge band (weight 0.05–0.95)
+     they differ by 0.10 on average. The probe envelope is fuller between molecules: its mean weight over the
+     crystal is 0.03–0.04 higher.
 7. **The added-back density:** the Fcalc of the selected atoms with F000 (so vacuum is 0), to the data resolution,
    with every symmetry copy (or one copy with `p1=True`). Or another model's Fcalc, or your own vacuum-0 map.
 8. **Final map** = fcalc_scale × added-back density + fofc_scale × envelope × (Fo − Fc). With `squash=False` the
@@ -259,11 +266,12 @@ flags are copied from the matching input reflection.
   model's own Fcalc in the last shell, while Fo does not. We don't know why. That is why the default subtracts our
   own atoms' Fcalc: the subtracted atoms and the added-back atoms are then identical.
 - **Vacuum.** Outside the envelope the final map is only the added-back Fcalc's tails and its resolution ripple.
-  For 1u7r the mean there is 0.0000 e/Å³ and the rms 0.0125. The summary reports both (`vacuum_mean`,
+  For 1u7r the mean there is 0.0001 e/Å³ and the rms 0.011. The summary reports both (`vacuum_mean`,
   `vacuum_rms`).
 - **The envelope assumes the model accounts for the density.** Density outside it, such as an unmodelled side chain
   or conformer, is mostly removed. In the self-test's synthetic case (1u7r, 5 % of side chains deleted), model +
-  the whole Fo − Fc brings back 38 % of their density, and the default envelope keeps 13 % (weight 0.30 there).
+  the whole Fo − Fc brings back 38 % of their density, and the default envelope keeps 14 % (weight 0.34 there;
+  the probe envelope keeps 13 %, weight 0.30).
   To let such density show, widen the envelope (larger `probe` − `shrink`, or `mask_b_add`), or turn `squash` off.
 - **What "observed" means here.** Inside the envelope, the final map is the observed density with everything else
   removed: other molecules and bulk solvent. Outside it, only the selection's own Fcalc tails remain.

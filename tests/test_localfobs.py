@@ -111,21 +111,41 @@ def _value_at(w, st, xyz):
     return g.interpolate_value(gemmi.Position(*xyz))
 
 
-def test_altloc_conformers_are_weighted_by_occupancy():
+def _centre_value(method):
+    """A lone atom's (B 10) envelope at its centre with probe = shrink = 0."""
+    if method == 'probe':
+        return float(core.p_inside_sphere(0.0, 1.7, np.sqrt(10 / (8 * np.pi ** 2))))
+    B = float(core._pseudo_b0([1.7])[0]) + 10
+    return float(1 - np.exp(-np.log(2) * core._pseudo_rho(0.0, B) / core._pseudo_rho(1.7, B)))
+
+
+@pytest.mark.parametrize('method', ['fast', 'probe'])
+def test_altloc_conformers_are_weighted_by_occupancy(method):
     st = _one_site_structure([('A', 0.7, (10, 15, 15)), ('B', 0.3, (20, 15, 15)), ('\0', 1.0, (15, 5, 15))])
-    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0)
-    p0 = float(core.p_inside_sphere(0.0, 1.7, np.sqrt(10 / (8 * np.pi ** 2))))
+    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0, method=method)
+    p0 = _centre_value(method)
     assert abs(_value_at(w, st, (10, 15, 15)) - 0.7 * p0) < 0.01
     assert abs(_value_at(w, st, (20, 15, 15)) - 0.3 * p0) < 0.01
     assert abs(_value_at(w, st, (15, 5, 15)) - p0) < 0.01       # no altloc: in every conformer
     assert info['conformer_sets'] == ['A', 'B']
 
 
-def test_partial_occupancy_without_altloc():
+@pytest.mark.parametrize('method', ['fast', 'probe'])
+def test_partial_occupancy_without_altloc(method):
     st = _one_site_structure([('\0', 0.4, (15, 15, 15))])
-    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0)
-    p0 = float(core.p_inside_sphere(0.0, 1.7, np.sqrt(10 / (8 * np.pi ** 2))))
-    assert abs(_value_at(w, st, (15, 15, 15)) - 0.4 * p0) < 0.01
+    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0, method=method)
+    assert abs(_value_at(w, st, (15, 15, 15)) - 0.4 * _centre_value(method)) < 0.01
+
+
+def test_fast_envelope_half_point_is_vdw_plus_probe_minus_shrink():
+    st = _one_site_structure([('\0', 1.0, (15, 15, 15))])
+    for b in (0.0, 20.0, 80.0):
+        st[0]['A'][0][0].b_iso = b
+        w, _ = core.envelope_mask(st, (100, 100, 100), method='fast')     # 0.3 A grid
+        assert abs(_value_at(w, st, (16.9, 15, 15)) - 0.5) < 0.005        # 16.9 is between nodes: interpolated
+    st[0]['A'][0][0].b_iso = 0.0
+    w, _ = core.envelope_mask(st, (100, 100, 100), method='fast')
+    assert abs(_value_at(w, st, (15, 15, 15)) - 0.99) < 1e-3         # Tc_maskify: 1 % solvent at a B = 0 centre
 
 
 def test_strided_dilation_equals_the_full_dilation_subsampled():
@@ -168,32 +188,35 @@ def _expanded_p1(st, sg):
     return out
 
 
-def test_symmetric_envelope_equals_the_explicit_copies(files):
+@pytest.mark.parametrize('method', ['fast', 'probe'])
+def test_symmetric_envelope_equals_the_explicit_copies(files, method):
     """Symmetric mode accumulates the model's own atoms and sums over the operators: the same envelope as all the
     copies written out in P1 (altloc and partial-occupancy sets included)."""
     st = gemmi.read_structure(files[0])
     sg = gemmi.SpaceGroup(SG)
-    size = (60, 52, 44)                                  # 0.5 A: the envelope is built on a 2x finer grid
-    w_sym, info = core.envelope_mask(st, size, sg=sg, shrink=0.0)
-    w_p1, _ = core.envelope_mask(_expanded_p1(st, sg), size, sg=None, shrink=0.0)
-    assert info['fine_grid_factor'] == [2, 2, 2]
+    size = (60, 52, 44)                                  # 0.5 A: the probe envelope is built on a 2x finer grid
+    w_sym, info = core.envelope_mask(st, size, sg=sg, shrink=0.0, method=method)
+    w_p1, _ = core.envelope_mask(_expanded_p1(st, sg), size, sg=None, shrink=0.0, method=method)
+    if method == 'probe':
+        assert info['fine_grid_factor'] == [2, 2, 2]
     assert np.abs(w_sym - w_p1).max() < 1e-5
 
 
-def test_atom_on_a_special_position_counts_once():
+@pytest.mark.parametrize('method', ['fast', 'probe'])
+def test_atom_on_a_special_position_counts_once(method):
     st = _one_site_structure([('\0', 1.0, (0.0, 15.0, 0.0))])     # on the 2-fold axis of P 1 2 1
     st.spacegroup_hm = 'P 1 2 1'
-    w, info = core.envelope_mask(st, (60, 60, 60), sg=gemmi.SpaceGroup('P 1 2 1'), probe=0.0, shrink=0.0)
-    p0 = float(core.p_inside_sphere(0.0, 1.7, np.sqrt(10 / (8 * np.pi ** 2))))
+    w, info = core.envelope_mask(st, (60, 60, 60), sg=gemmi.SpaceGroup('P 1 2 1'), probe=0.0, shrink=0.0,
+                                 method=method)
     assert info['n_atoms_with_symmetry'] == 1
-    assert abs(_value_at(w, st, (0.0, 15.0, 0.0)) - p0) < 1e-5     # not 1 - (1 - p0)^2
+    assert abs(_value_at(w, st, (0.0, 15.0, 0.0)) - _centre_value(method)) < 1e-5     # not 1 - (1 - p0)^2
 
 
 def test_crevice_narrower_than_the_probe_stays_filled():
     """Two atoms 5 A apart: the midpoint is outside both vdW spheres, but a 1.4 A probe cannot get there."""
     st = _one_site_structure([('\0', 1.0, (12.5, 15, 15)), ('\0', 1.0, (17.5, 15, 15))])
-    w_vdw, _ = core.envelope_mask(st, (90, 90, 90), probe=0.0, shrink=0.0)
-    w_ses, _ = core.envelope_mask(st, (90, 90, 90), probe=1.4, shrink=1.4)
+    w_vdw, _ = core.envelope_mask(st, (90, 90, 90), probe=0.0, shrink=0.0, method='probe')
+    w_ses, _ = core.envelope_mask(st, (90, 90, 90), probe=1.4, shrink=1.4, method='probe')
     assert _value_at(w_vdw, st, (15, 15, 15)) < 0.05
     assert _value_at(w_ses, st, (15, 15, 15)) > 0.9
 
