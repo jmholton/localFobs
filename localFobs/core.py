@@ -32,6 +32,7 @@ Use from the command line:
     python -m localFobs 1u7r
     python -m localFobs 1u7r --chain A --p1
 """
+import itertools
 import json
 import os
 import shutil
@@ -41,7 +42,7 @@ import urllib.request
 import numpy as np
 import gemmi
 
-__version__ = '0.3.0'
+__version__ = '0.3.1'
 # 0.2: probability mask (vdW + B + occupancy) replaced the Tc pseudo-atoms.
 # 0.3: crystal symmetry by default (P1 one-molecule optional); solvent-excluded envelope (probe / shrink);
 #      phenix.refine files; settable input / output labels; mtz output; squash on/off; scale factors;
@@ -560,18 +561,22 @@ def p_inside_sphere(d, R, sigma):
     s2 = np.sqrt(2.0) * sigma
     small = d < 1e-4 * sigma
     dd = np.where(small, 1.0, d)
-    p = (0.5 * (_erf((R - dd) / s2) + _erf((R + dd) / s2))
-         - sigma / (dd * np.sqrt(2 * np.pi)) * (np.exp(-(R - dd) ** 2 / (2 * sigma ** 2)) - np.exp(-(R + dd) ** 2 / (2 * sigma ** 2))))
+    xm, xp = (R - dd) / s2, (R + dd) / s2
+    em, ep = np.exp(-xm * xm), np.exp(-xp * xp)         # shared by erf and the second term
+    p = 0.5 * (_erf(xm, em) + _erf(xp, ep)) - sigma / (dd * np.sqrt(2 * np.pi)) * (em - ep)
     x = R / sigma                                        # d -> 0: the chi(3) CDF at R / sigma
     p0 = _erf(x / np.sqrt(2.0)) - np.sqrt(2 / np.pi) * x * np.exp(-x * x / 2)
     return np.clip(np.where(small, p0, p), 0.0, 1.0)
 
 
-def _erf(x):
-    """erf for numpy arrays (Abramowitz & Stegun 7.1.26, |error| < 1.5e-7; numpy has no erf, scipy is not required)."""
+def _erf(x, e=None):
+    """erf for numpy arrays (Abramowitz & Stegun 7.1.26, |error| < 1.5e-7; numpy has no erf, scipy is not required).
+    e = exp(-x^2) if the caller has it already."""
     x = np.asarray(x, float)
     t = 1.0 / (1.0 + 0.3275911 * np.abs(x))
-    y = 1.0 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * np.exp(-x * x)
+    if e is None:
+        e = np.exp(-x * x)
+    y = 1.0 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * e
     return np.sign(x) * y
 
 
@@ -614,7 +619,15 @@ def expand_symmetry(tab, cell, sg):
     idx = np.concatenate([c[1] for c in copies])
     g = np.concatenate([c[0] for c in copies])
     return dict(xyz=g @ O.T, vdw=tab['vdw'][idx], b=tab['b'][idx], occ=tab['occ'][idx],
-                alt=[tab['alt'][i] for i in idx])
+                alt=[tab['alt'][i] for i in idx], src=idx)
+
+
+def _symmetrize_sum(flat, size, cell, sg):
+    """sum over the symmetry operators of a whole-cell grid (flat), f(x) -> sum_ops f(op^-1 x), as the density of
+    all symmetry copies.  gemmi does it in single precision (relative error ~1e-7)."""
+    g = gemmi.FloatGrid(np.ascontiguousarray(flat.reshape(size), dtype=np.float32), cell, sg)
+    g.symmetrize_sum()
+    return np.asarray(g).ravel().astype(float)           # reorder in single precision, then widen
 
 
 def _accumulate(cell, size, xyz, R, sig, terms, sigma_cut=4.0, nterms=1):
@@ -636,6 +649,7 @@ def _accumulate(cell, size, xyz, R, sig, terms, sigma_cut=4.0, nterms=1):
     off_len = np.linalg.norm((off / n) @ O.T, axis=1)
     order = np.argsort(off_len)
     off, off_len = off[order], off_len[order]
+    off_cart = (off / n) @ O.T
     diag = np.linalg.norm(O / n @ np.ones(3))
     out = None
     idx_buf, val_buf = [], []
@@ -645,9 +659,10 @@ def _accumulate(cell, size, xyz, R, sig, terms, sigma_cut=4.0, nterms=1):
         if not idx_buf:
             return
         idx = np.concatenate(idx_buf)
-        vals = [np.concatenate([v[k] for v in val_buf]) for k in range(len(val_buf[0]))]
-        sums = [np.bincount(idx, weights=v, minlength=N) for v in vals]
-        out = sums if out is None else [a + b for a, b in zip(out, sums)]
+        if out is None:
+            out = [np.zeros(N) for _ in range(len(val_buf[0]))]
+        for k in range(len(out)):                      # one whole-grid temporary at a time (memory)
+            out[k] += np.bincount(idx, weights=np.concatenate([v[k] for v in val_buf]), minlength=N)
         idx_buf, val_buf = [], []
 
     count = 0
@@ -655,10 +670,11 @@ def _accumulate(cell, size, xyz, R, sig, terms, sigma_cut=4.0, nterms=1):
         g = (Fm @ xyz[i] + fv) * n
         g0 = np.floor(g).astype(int)
         k = np.searchsorted(off_len, cut[i] + diag)
-        o = off[:k] + g0
-        d = np.linalg.norm(((o - g) / n) @ O.T, axis=1)
-        keep = d < cut[i]
-        o, d = o[keep], d[keep]
+        v = off_cart[:k] - O @ ((g - g0) / n)          # grid point - atom, Cartesian
+        d2 = np.einsum('ij,ij->i', v, v)
+        keep = d2 < cut[i] * cut[i]
+        d = np.sqrt(d2[keep])
+        o = off[:k][keep] + g0
         p = p_inside_sphere(d, R[i], sig[i])
         o %= n
         idx_buf.append((o[:, 0] * n[1] + o[:, 1]) * n[2] + o[:, 2])
@@ -671,25 +687,34 @@ def _accumulate(cell, size, xyz, R, sig, terms, sigma_cut=4.0, nterms=1):
     return out
 
 
-def _shift(arr, u):
-    """arr sampled at x + u (u in grid units, fractional allowed; periodic, trilinear)."""
+def _shift(arr, u, pad=0, step=(1, 1, 1), nout=None):
+    """arr sampled at x + u (u in grid units, fractional allowed; trilinear), at every step-th point x.  arr is
+    either periodic (pad=0) or the periodic grid already extended by `pad` points on each side (_pad_periodic);
+    then each axis is a strided view, not a copy.  nout = the number of output points per axis."""
     out = arr
     for ax in range(3):
         k = int(np.floor(u[ax]))
         t = u[ax] - k
-        a = np.roll(out, -k, axis=ax)
-        out = a if t < 1e-9 else (1 - t) * a + t * np.roll(out, -k - 1, axis=ax)
+        if pad:
+            n_out = nout[ax]
+            sl = lambda j: out[(slice(None),) * ax + (slice(pad + j, pad + j + step[ax] * (n_out - 1) + 1, step[ax]),)]
+            a = sl(k)
+            out = a if t < 1e-9 else (1 - t) * a + t * sl(k + 1)
+        else:
+            a = np.roll(out, -k, axis=ax)
+            out = a if t < 1e-9 else (1 - t) * a + t * np.roll(out, -k - 1, axis=ax)
     return out
 
 
-def _dilate(arr, cell, radius):
-    """Grey dilation of a periodic whole-cell grid: the maximum over a ball of `radius` A around each point,
-    taken over points on spheres of radius r and r/2 (Fibonacci directions about one grid step apart, values
-    interpolated), so the reach is the radius itself and not the nearest grid point inside it."""
-    n = np.array(arr.shape)
-    Fm = np.array(cell.frac.mat)
-    h = float(min(np.linalg.norm(np.array(cell.orth.mat) / n, axis=0)))
-    out = arr.copy()
+def _pad_periodic(arr, pad):
+    """The periodic grid arr extended by `pad` points on each side of every axis (wrapping)."""
+    return np.pad(arr, pad, mode='wrap')
+
+
+def _sphere_dirs(radius, h):
+    """(r, unit directions) for the dilation: spheres of radius r and r/2, Fibonacci directions about one grid step
+    (h) apart."""
+    out = []
     for r in (radius, radius / 2):
         if r < 0.5 * h:
             continue
@@ -697,9 +722,42 @@ def _dilate(arr, cell, radius):
         i = np.arange(ndir) + 0.5
         z = 1 - 2 * i / ndir
         phi = np.pi * (1 + 5 ** 0.5) * i
-        d = np.stack([np.sqrt(1 - z * z) * np.cos(phi), np.sqrt(1 - z * z) * np.sin(phi), z], 1)
-        for e in d * r:
-            np.maximum(out, _shift(arr, (Fm @ e) * n), out=out)
+        out.append((r, np.stack([np.sqrt(1 - z * z) * np.cos(phi), np.sqrt(1 - z * z) * np.sin(phi), z], 1)))
+    return out
+
+
+def _dilate(arr, cell, radius, step=(1, 1, 1), tile=32):
+    """Grey dilation of a periodic whole-cell grid: the maximum over a ball of `radius` A around each point,
+    taken over points on spheres of radius r and r/2 (Fibonacci directions about one grid step apart, values
+    interpolated), so the reach is the radius itself and not the nearest grid point inside it.
+    Evaluated only at every step-th grid point (the result is arr's grid subsampled by step)."""
+    n = np.array(arr.shape)
+    step = tuple(int(s) for s in step)
+    nout = tuple(int(x) for x in -(-n // np.array(step)))
+    Fm = np.array(cell.frac.mat)
+    h = float(min(np.linalg.norm(np.array(cell.orth.mat) / n, axis=0)))
+    dirs = _sphere_dirs(radius, h)
+    out = np.array(arr[::step[0], ::step[1], ::step[2]], copy=True)
+    if not dirs:
+        return out
+    shifts = [(Fm @ e) * n for r, d in dirs for e in d * r]
+    pad = int(np.ceil(radius * np.linalg.norm(Fm, axis=1).max() * n.max())) + 2
+    if (n <= 2 * pad).any():                           # a tiny grid: wrap with rolls instead
+        for u in shifts:
+            np.maximum(out, _shift(arr, u)[::step[0], ::step[1], ::step[2]], out=out)
+        return out
+    full = _pad_periodic(arr, pad)
+    # tile by tile (cache-sized pieces); a tile whose neighbourhood is flat (vacuum, or deep inside the molecule)
+    # cannot change by more than that flatness, so it is skipped
+    for c0 in itertools.product(*[range(0, m, tile) for m in nout]):
+        c1 = [min(c + tile, m) for c, m in zip(c0, nout)]
+        nt = [b - a for a, b in zip(c0, c1)]
+        sub = full[tuple(slice(a * s, a * s + s * (k - 1) + 2 * pad + 1) for a, s, k in zip(c0, step, nt))]
+        if sub.max() - sub.min() < 1e-12:
+            continue
+        o = out[tuple(slice(a, b) for a, b in zip(c0, c1))]
+        for u in shifts:
+            np.maximum(o, _shift(sub, u, pad, step, nt), out=o)
     return out
 
 
@@ -713,14 +771,13 @@ def envelope_mask(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens
     if (f == 1).all():
         return _envelope_on_grid(st, size, sg, probe, shrink, b_add, hydrogens, lo, hi)
     w, info = _envelope_on_grid(st, tuple(int(x) for x in np.array(size) * f), sg, probe, shrink, b_add, hydrogens,
-                                lo, hi)
-    w = np.ascontiguousarray(w[::f[0], ::f[1], ::f[2]])
-    info.update(fine_grid_factor=[int(x) for x in f], weight_mean=float(w.mean()),
-                weight_at_1=float((w > 0.999).mean()), weight_at_0=float((w < 0.001).mean()))
+                                lo, hi, step=tuple(int(x) for x in f))
+    info.update(fine_grid_factor=[int(x) for x in f])
     return w, info
 
 
-def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0):
+def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0,
+                      step=(1, 1, 1)):
     """Probability that each point of the whole-cell grid is inside the solvent-excluded envelope of the atoms of st
     (and of their symmetry copies, if sg is given).
 
@@ -735,13 +792,23 @@ def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydro
     Then the probe is rolled back: solvent = grey dilation of (1 - P) by the shrink radius, P_env = 1 - solvent.
     For a lone atom this puts P_env = 0.5 at about vdW + probe - shrink (1.9 A for carbon with the defaults); in
     crevices too narrow for the probe the envelope stays filled.
-    weight = clip((P_env - lo) / (hi - lo), 0, 1); by default weight = P_env.  Returns (weight, info)."""
+    weight = clip((P_env - lo) / (hi - lo), 0, 1); by default weight = P_env.  Returns (weight, info), the weight
+    at every step-th point of the grid (size / step points per axis)."""
     cell = st.cell
     tab0 = atom_table(st, hydrogens)
     tab = expand_symmetry(tab0, cell, sg)
-    R = tab['vdw'] + probe
-    sig = np.sqrt(np.maximum(tab['b'] + b_add, 1.0) / (8 * np.pi ** 2))
-    alt, occ = tab['alt'], tab['occ']
+    if 'src' in tab:
+        # every grid below is a sum over atoms: accumulate the model's own atoms and sum over the symmetry operators
+        # (an atom on a special position, kept once per distinct copy, counts copies / operators)
+        n_ops = len(list(sg.operations()))
+        wt = np.bincount(tab['src'], minlength=len(tab0['xyz'])) / n_ops
+        tab_acc = tab0
+        finish = lambda a: _symmetrize_sum(a, size, cell, sg)
+    else:
+        tab_acc, wt, finish = tab, np.ones(len(tab['xyz'])), lambda a: a
+    R = tab_acc['vdw'] + probe
+    sig = np.sqrt(np.maximum(tab_acc['b'] + b_add, 1.0) / (8 * np.pi ** 2))
+    alt, occ = tab_acc['alt'], tab_acc['occ']
     shared_full = np.array([a == '' for a in alt], bool) & (occ >= 0.999)
     sets = {L: np.array([a == L for a in alt], bool) for L in sorted(set(alt) - {''})}
     partial = np.array([a == '' for a in alt], bool) & (occ < 0.999)
@@ -749,33 +816,61 @@ def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydro
         sets['partial (no altloc)'] = partial
     cap = 1 - 1e-12
     S = np.where(shared_full)[0]
-    logS = _accumulate(cell, size, tab['xyz'][S], R[S], sig[S],
-                       lambda p, i: [np.log1p(-np.minimum(occ[S[i]] * p, cap))])[0]
-    P = 0
-    Qsum = 0
+    logS = finish(_accumulate(cell, size, tab_acc['xyz'][S], R[S], sig[S],
+                              lambda p, i: [wt[S[i]] * np.log1p(-np.minimum(occ[S[i]] * p, cap))])[0])
+    # whole-grid arithmetic in place below: on a big cell's fine grid each array is ~1 GB
+    P = Qsum = None
     for name, sel in sets.items():
         I = np.where(sel)[0]
-        logL, num, den = _accumulate(cell, size, tab['xyz'][I], R[I], sig[I],
-                                     lambda p, i: [np.log1p(-np.minimum(p, cap)), occ[I[i]] * p, p], nterms=3)
-        Q = np.where(den > 1e-9, num / np.maximum(den, 1e-9), 0)
-        P = P + Q * (-np.expm1(logS + logL))
-        Qsum = Qsum + Q
-    P_shared = -np.expm1(logS)
+        g = _accumulate(cell, size, tab_acc['xyz'][I], R[I], sig[I],
+                        lambda p, i: [wt[I[i]] * np.log1p(-np.minimum(p, cap)), wt[I[i]] * occ[I[i]] * p,
+                                      wt[I[i]] * p], nterms=3)
+        for k in range(3):
+            g[k] = finish(g[k])
+        logL, Q, den = g                                 # Q = num / den where den > 1e-9, else 0
+        del g
+        np.divide(Q, np.maximum(den, 1e-9), out=Q)
+        Q[~(den > 1e-9)] = 0
+        del den
+        PL = logL                                        # P_L = -expm1(logS + logL)
+        del logL
+        PL += logS
+        np.expm1(PL, out=PL)
+        np.negative(PL, out=PL)
+        PL *= Q
+        if P is None:
+            P, Qsum = PL, Q
+        else:
+            P += PL
+            Qsum += Q
+        del PL, Q
+    P_shared = logS                                      # -expm1(logS)
+    del logS
+    np.expm1(P_shared, out=P_shared)
+    np.negative(P_shared, out=P_shared)
     if sets:
         over = Qsum > 1
         if over.any():                                   # occupancies over 1 locally: renormalise
-            P = np.where(over, P / np.maximum(Qsum, 1), P)
-            Qsum = np.minimum(Qsum, 1)
-        P = P + (1 - Qsum) * P_shared
+            np.divide(P, np.maximum(Qsum, 1), out=P, where=over)
+            np.minimum(Qsum, 1, out=Qsum)
+        del over
+        np.subtract(1, Qsum, out=Qsum)                   # P += (1 - Qsum) P_shared
+        Qsum *= P_shared
+        P += Qsum
+        del Qsum, P_shared
     else:
         P = P_shared
-    P = np.clip(P, 0, 1).reshape(size)
+    np.clip(P, 0, 1, out=P)
+    P = P.reshape(size)
     if shrink > 0:
-        P = 1 - _dilate(1 - P, cell, shrink)
+        np.subtract(1, P, out=P)
+        P = 1 - _dilate(P, cell, shrink, step)
         if sg is not None and sg.number != 1:          # the dilation's directions are not symmetric: average
             g = gemmi.FloatGrid(np.ascontiguousarray(P, dtype=np.float32), cell, sg)
             g.symmetrize_avg()
             P = np.array(g, dtype=float)
+    else:
+        P = np.ascontiguousarray(P[::step[0], ::step[1], ::step[2]])
     weight = np.clip((P - lo) / (hi - lo), 0, 1)
     info = dict(n_atoms=len(tab0['xyz']), n_atoms_with_symmetry=len(tab['xyz']), hydrogens=hydrogens,
                 conformer_sets=list(sets), probe=probe, shrink=shrink, b_add=b_add, lo=lo, hi=hi,

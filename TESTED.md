@@ -1,5 +1,41 @@
 # Tests (2-3 Dec 2026)
 
+## Version 0.3.1 (3 Dec): faster envelope, same numbers
+
+Changes, all in the envelope:
+- **The dilation is evaluated only at the output grid points.** On a coarse grid the envelope is built on a finer
+  one; 0.3 dilated every fine point and then kept one in 8.
+- **It works on cache-sized tiles of a padded copy, using strided views instead of `np.roll`.** It skips tiles
+  whose neighbourhood is flat (spread < 1e-12): vacuum, or deep inside the molecule.
+- **Symmetric mode sums over the operators instead of expanding the atoms.** Every grid the envelope is built from
+  is a sum over atoms, so the model's own atoms are accumulated and gemmi sums the grid over the symmetry
+  operators. An atom on a special position is weighted by its distinct copies / operators.
+- Whole-grid arithmetic is done in place, and the atom accumulation is cheaper (squared distances, shared
+  exponentials).
+
+Same results [measured]:
+- **Envelope against 0.3, on 1u7r and 2i6h:** with no symmetry (P1 runs, all mask options) the largest difference
+  is 1e-15. In symmetric mode it is 1.8e-7, from gemmi's single-precision symmetry sum.
+- **Self-test, 1u7r:** ALL PASSED with the same numbers as 0.3.
+- **Offline suite:** 24 tests, including three new ones:
+  - the tiled, strided dilation equals the whole-grid dilation done with rolls, bit for bit;
+  - the symmetric envelope equals the one from all copies written out in P1 (to 1e-5);
+  - an atom on a 2-fold axis counts once.
+
+Time and peak memory, one cluster node, 0.3 vs 0.3.1 [measured]:
+
+| entry | mode | 0.3 | 0.3.1 |
+|---|---|---|---|
+| 3t94 E | P1 + box | 3610 s, 12.9 GB | 186 s, 7.9 GB |
+| 3t94 E | symmetric | 2531 s, 15.8 GB | 290 s, 9.2 GB |
+| 6rp1 C | P1 + box | 3356 s, 17.4 GB | 186 s, 10.4 GB |
+| 3h87 C | P1 + box | 1664 s, 8.1 GB | 86 s, 4.7 GB |
+| 2i6h B | P1 + box | 518 s, 2.0 GB | 45 s, 1.3 GB |
+| 2i6h B | symmetric | 412 s, 3.4 GB | 50 s, 1.5 GB |
+
+3dt2 A takes 174 s (P1) and 126 s (symmetric) with 0.3.1. The 0.3 battery results below carry over, because the
+maps differ by at most 1.8e-7 in the weight [inferred; the battery was not re-run].
+
 ## Version 0.3 (3 Dec)
 
 **Offline test suite** (`tests/`, also on GitHub Actions): 21 tests on a synthetic crystal, all pass (plus one
@@ -89,7 +125,8 @@ python 3.9.23 + gemmi 0.7.3 + numpy 1.26.4), no errors, and all 264 compared num
 - **Options, 22 x 4 entries**: all finite; the added-back map holds n_ops copies of the selection to 3e-4; vacuum
   |mean| at most 0.0024 e/A^3.
 - **Grid** sample_rate 3 vs 4: 5.5-6.6 %, the same as for Fcalc alone (interpolation), as in 0.1.
-- **Time**: slower than 0.1, because the envelope is built on a 0.45 A grid. The box task took a median 448 s and at
+- **Time** (0.3; see 0.3.1 above for the faster envelope): slower than 0.1, because the envelope is built on a
+  0.45 A grid. The box task took a median 448 s and at
   most 5431 s; the largest entry, 3t94 (a 14,305-H chain in a big cell), took 1.9-2.6 h per option and 5 h for the
   synthetic test.
 

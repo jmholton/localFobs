@@ -128,6 +128,67 @@ def test_partial_occupancy_without_altloc():
     assert abs(_value_at(w, st, (15, 15, 15)) - 0.4 * p0) < 0.01
 
 
+def test_strided_dilation_equals_the_full_dilation_subsampled():
+    """The dilation evaluated at every step-th point (padded strided views) equals the whole-grid dilation done
+    with periodic rolls, then subsampled: the same arithmetic, so the same numbers."""
+    cell = gemmi.UnitCell(12, 15, 18, 80, 95, 110)
+    rng = np.random.default_rng(1)
+    a = rng.random((24, 30, 36))
+    n = np.array(a.shape)
+    Fm = np.array(cell.frac.mat)
+    h = float(min(np.linalg.norm(np.array(cell.orth.mat) / n, axis=0)))
+    ref = a.copy()
+    for r, d in core._sphere_dirs(0.9, h):
+        for e in d * r:
+            np.maximum(ref, core._shift(a, (Fm @ e) * n), out=ref)
+    assert np.array_equal(core._dilate(a, cell, 0.9), ref)
+    assert np.array_equal(core._dilate(a, cell, 0.9, step=(2, 3, 2)), ref[::2, ::3, ::2])
+    assert np.array_equal(core._dilate(a, cell, 0.9, step=(2, 3, 2), tile=5), ref[::2, ::3, ::2])
+    a[:, :, 12:] = 1.0                                   # a flat region: its tiles are skipped, exactly
+    ref2 = core._dilate(a, cell, 0.9, tile=1000)
+    assert np.abs(core._dilate(a, cell, 0.9, tile=4) - ref2).max() < 1e-15
+
+
+def _expanded_p1(st, sg):
+    """st with every symmetry copy written out as chains of a P1 structure (positions not wrapped)."""
+    out = st.clone()
+    out.spacegroup_hm = 'P 1'
+    chains = [ch.clone() for ch in out[0]]
+    for k, op in enumerate(sg.operations()):
+        if k == 0:
+            continue
+        for ch in chains:
+            c = ch.clone()
+            c.name = '%s%d' % (ch.name, k)
+            for r in c:
+                for a in r:
+                    f = st.cell.fractionalize(a.pos)
+                    a.pos = st.cell.orthogonalize(gemmi.Fractional(*op.apply_to_xyz([f.x, f.y, f.z])))
+            out[0].add_chain(c)
+    return out
+
+
+def test_symmetric_envelope_equals_the_explicit_copies(files):
+    """Symmetric mode accumulates the model's own atoms and sums over the operators: the same envelope as all the
+    copies written out in P1 (altloc and partial-occupancy sets included)."""
+    st = gemmi.read_structure(files[0])
+    sg = gemmi.SpaceGroup(SG)
+    size = (60, 52, 44)                                  # 0.5 A: the envelope is built on a 2x finer grid
+    w_sym, info = core.envelope_mask(st, size, sg=sg, shrink=0.0)
+    w_p1, _ = core.envelope_mask(_expanded_p1(st, sg), size, sg=None, shrink=0.0)
+    assert info['fine_grid_factor'] == [2, 2, 2]
+    assert np.abs(w_sym - w_p1).max() < 1e-5
+
+
+def test_atom_on_a_special_position_counts_once():
+    st = _one_site_structure([('\0', 1.0, (0.0, 15.0, 0.0))])     # on the 2-fold axis of P 1 2 1
+    st.spacegroup_hm = 'P 1 2 1'
+    w, info = core.envelope_mask(st, (60, 60, 60), sg=gemmi.SpaceGroup('P 1 2 1'), probe=0.0, shrink=0.0)
+    p0 = float(core.p_inside_sphere(0.0, 1.7, np.sqrt(10 / (8 * np.pi ** 2))))
+    assert info['n_atoms_with_symmetry'] == 1
+    assert abs(_value_at(w, st, (0.0, 15.0, 0.0)) - p0) < 1e-5     # not 1 - (1 - p0)^2
+
+
 def test_crevice_narrower_than_the_probe_stays_filled():
     """Two atoms 5 A apart: the midpoint is outside both vdW spheres, but a 1.4 A probe cannot get there."""
     st = _one_site_structure([('\0', 1.0, (12.5, 15, 15)), ('\0', 1.0, (17.5, 15, 15))])
