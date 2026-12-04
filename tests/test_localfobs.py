@@ -83,9 +83,10 @@ def test_match_reflections_finds_every_equivalent():
 
 # ------------------------------------------------------------------------------------------------ the envelope
 
-def test_lone_atom_envelope_matches_the_formula():
+@pytest.mark.parametrize('n', [75, 32])          # 0.40 A grid, and a 0.94 A grid (2.8 A data)
+def test_lone_atom_envelope_matches_the_formula(n):
     cell = gemmi.UnitCell(30, 30, 30, 90, 90, 90)
-    checks_pass(selftest.lone_atom_checks(cell, (75, 75, 75)))
+    checks_pass(selftest.lone_atom_checks(cell, (n, n, n)))
 
 
 def _one_site_structure(alts):
@@ -172,8 +173,10 @@ def test_p1_box_is_vacuum_zero(p1_run):
     """The SampleWorks use: one molecule in P1, cut out a box with vacuum at 0."""
     s = p1_run['summary']
     assert s['output_spacegroup'] == 'P 1'
-    assert s['box']['cut_to_one_cell']            # the 10 A margin does not fit this cell along a
-    checks_pass(selftest.box_checks(p1_run, 'P1 box'))
+    assert max(s['box']['span_cells']) > 1        # molecule + 10 A is longer than the cell along a
+    checks = selftest.box_checks(p1_run, 'P1 box')
+    checks_pass(checks)
+    assert [c for c in checks if 'no lattice image' in c[0]][0][0].split('Fcalc at ')[1].split()[0] != '0'
     rel = abs(s['electrons_addback_map'] - s['electrons_selection_one_copy']) / s['electrons_selection_one_copy']
     assert rel < 0.002
     assert selftest._symmetry_dev(p1_run['maps']['final'], gemmi.UnitCell(*s['cell']), SG) > 0.1

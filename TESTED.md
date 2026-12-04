@@ -2,10 +2,16 @@
 
 ## Version 0.3 (3 Dec)
 
-**Offline test suite** (`tests/`, also on GitHub Actions): 20 tests on a synthetic crystal, all pass. Among them is
-the "one molecule in P1, cut out a vacuum = 0 box" use: the box holds every atom, matches the whole-cell map point
-for point, is at 0 where the envelope is ~0, holds all the electrons, and is cut to one cell when the margin would
-otherwise bring in the molecule's periodic image.
+**Offline test suite** (`tests/`, also on GitHub Actions): 21 tests on a synthetic crystal, all pass (plus one
+network test that runs the self-test on 1u7r). Among them is the "one molecule in P1, cut out a vacuum = 0 box" use,
+with a box wider than the cell: the box holds every atom, has no density at the positions of the molecule's lattice
+images, is at 0 where the envelope is ~0, and its Fcalc holds one molecule's electrons.
+
+**The P1 box is now non-periodic.** Up to 0.2 the box was cut out of the whole-cell P1 map. A molecule plus a 10 A
+margin is wider than the cell in 60 of the 75 spreadsheet entries, so those boxes wrapped around and contained the
+molecule's periodic images (and, with a cut to one cell, lost atoms off the edge). In 0.3 the box maps are computed
+for the one copy in a vacuum box of their own: Fcalc and envelope from the atoms, Fo-Fc read from the crystal map
+modulo the cell. The box is written in the model's frame (crystal cell, start index), so it overlays the coordinates.
 
 Changes in 0.3:
 - crystal symmetry by default, with P1 / one molecule an option;
@@ -23,11 +29,13 @@ Changes in 0.3:
   - the mtz F000 equals the final map's electrons, and the map rebuilt from the mtz correlates 1.0000 with the final
     map.
 - P1 mode: the final map has no crystal symmetry, and its Fcalc integrates to one copy's electrons (3e-4).
-- P1 box (88 % of this cell): every atom inside; equal to the whole-cell map (max difference 0); vacuum 0.0000;
-  electrons equal to the whole cell's.
+- P1 box (1.67 x 1.17 x 0.93 cells): written in the model frame; every atom inside; Fcalc at the 668 lattice-image
+  atom positions inside the box is 0.002 of that at the atoms; vacuum 0.0000; the box's Fcalc integrates to one
+  molecule's electrons (3e-4).
 - Lone carbon, B 20: the envelope matches the analytic profile to 1e-4 with probe = shrink = 0. With probe 1.1 and
-  shrink 0.9 it is within 0.015 of p(d + 0.9; 1.7 + 1.1), since the dilation uses interpolated points on spheres.
-  The first version, which took the maximum over grid points, was 0.10 off at the edge on a 0.38 A grid.
+  shrink 0.9 it is within 0.015 of p(d + 0.9; 1.7 + 1.1), since the dilation uses interpolated points on spheres,
+  on a grid of 0.45 A or finer. The first version, which took the maximum over grid points, was 0.10 off at the edge
+  on a 0.38 A grid; on 9mzb's coarse grid the interpolated version was still 0.107 off before the fine grid.
 - Synthetic case: scale exact; map error inside the envelope 0.71-0.72 of the model's; slope 0.96. Deleted side
   chains: 0.36-0.38 come back unmasked, 0.12-0.13 with the default envelope (weight 0.30 there).
 
@@ -57,7 +65,33 @@ Changes in 0.3:
 **On a Linux cluster node** (python 3.11, gemmi 0.7.5, numpy 2.4, no CCP4 library): the self-test gave ALL PASSED,
 with the same numbers as on the laptop.
 
-Not yet re-run with 0.3: the 75-entry spreadsheet and the two-environment cluster battery (below, v0.1).
+**The 75 spreadsheet entries with 0.3**, symmetric and P1 (python 3.11):
+- 75/75 ran in each mode;
+- R ours equals the 0.1 table below to 1e-4 (the envelope changes only the Fo-Fc weight);
+- vacuum mean 0.0000 e/A^3 in every entry; vacuum rms 0.0044 (P1) and 0.0114 (symmetric) e/A^3, median;
+- time: median 51-79 s, at most 774-830 s.
+
+**Cluster battery with 0.3**: 179 tasks under each of two environments (python 3.11.15 + gemmi 0.7.5 + numpy 2.4.6;
+python 3.9.23 + gemmi 0.7.3 + numpy 1.26.4), no errors, and all 264 compared numbers identical between the two.
+- **P1 box on all 75 entries**: every check passes (model frame, every atom inside, vacuum, one molecule's
+  electrons). 61 boxes are wider than the cell in at least one direction (60 from the atoms + margin; one more after
+  rounding the box up to an FFT-friendly size), and 51 contain lattice-image atom
+  positions; the Fcalc at those positions is at most 0.0067 of that at the atoms.
+- **Synthetic test, 12 entries** (three envelopes: default with the free set excluded or included, and wide = probe
+  1.4 shrink 0.6 B+20):
+  - scale recovered exactly;
+  - map error inside the envelope 0.60-0.83 of the model's (wide 0.62-0.92);
+  - slope 0.94-1.01;
+  - deleted side chains: weight there 0.26-0.57 (wide 0.50-0.72); brought back 0.03-0.25 (wide 0.04-0.31), against
+    0.04-0.42 with the whole Fo-Fc.
+  - The self-test checks pass on all 12, the lone-atom envelope and the P1 box included. The one failing check is
+    9mzb's again: the whole Fo-Fc brings back only 0.03-0.04 of the deleted density (see 0.1 below; not explained).
+- **Options, 22 x 4 entries**: all finite; the added-back map holds n_ops copies of the selection to 3e-4; vacuum
+  |mean| at most 0.0024 e/A^3.
+- **Grid** sample_rate 3 vs 4: 5.5-6.6 %, the same as for Fcalc alone (interpolation), as in 0.1.
+- **Time**: slower than 0.1, because the envelope is built on a 0.45 A grid. The box task took a median 448 s and at
+  most 5431 s; the largest entry, 3t94 (a 14,305-H chain in a big cell), took 1.9-2.6 h per option and 5 h for the
+  synthetic test.
 
 ## Version 0.2
 

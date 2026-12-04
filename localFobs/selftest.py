@@ -36,43 +36,53 @@ def _symmetry_dev(arr, cell, sg):
 
 
 def box_checks(res, label='P1'):
-    """The "one molecule in P1, cut out a vacuum = 0 box" use: the boxed final map must
-    - hold every atom of the molecule (none cut off by the box),
-    - equal the whole-cell final map point for point,
+    """The "one molecule in P1, cut out a vacuum = 0 box" use.  The boxed final map must
+    - be written as computed, in the model's frame (start index and sampling of the cell's grid),
+    - hold every atom of the molecule (none cut off),
+    - hold no lattice image of the molecule (a molecule can be longer than a cell edge, so a box cut from the
+      periodic map would show its own image): Fcalc at image-atom positions inside the box ~0,
     - be at vacuum (0) wherever the envelope is ~0,
-    - and hold the molecule's electrons (Fcalc + kept Fo-Fc): the whole-cell map has nothing else."""
+    - and its added-back Fcalc must integrate to one molecule's electrons."""
     s = res['summary']
-    cell, size = gemmi.UnitCell(*s['cell']), tuple(s['grid'])
+    cell, size = gemmi.UnitCell(*s['cell']), np.array(s['grid'])
     vox = cell.volume / np.prod(size)
-    final, weight = res['maps']['final'], res['maps']['weight']
+    bm, info = res.get('box_maps'), s.get('box', {})
     box = [f for f in res['files'] if f.endswith('final_box.ccp4')]
-    if not box:
+    if not box or bm is None:
         return [('%s: boxed final map written' % label, 0.0, False)]
-    m = gemmi.read_ccp4_map(box[0])
-    m.setup(float('nan'))
-    b = np.array(m.grid, copy=True)
-    inbox = np.isfinite(b)
-    checks = [('%s: boxed final map written (%.0f %% of the cell)' % (label, 100 * inbox.mean()), float(inbox.any()),
-               bool(inbox.any()))]
-    span = max(s['box']['span_cells'])
-    checks.append(('%s: box spans at most one cell (no periodic image of the molecule; largest span, cells)' % label,
-                   span, span <= 1.0 + 1e-6))
-    if b.shape != final.shape:
-        return checks + [('%s: box grid matches the whole-cell grid' % label, 0.0, False)]
-    n = np.array(size)
-    F = np.array(cell.frac.mat)
-    xyz = np.array([a.pos.tolist() for ch in res['molecule'][0] for r in ch for a in r])
-    idx = np.rint((xyz @ F.T + np.array(cell.frac.vec.tolist())) * n).astype(int) % n
-    covered = inbox[idx[:, 0], idx[:, 1], idx[:, 2]].mean()
-    checks.append(('%s: every atom of the molecule inside the box (fraction)' % label, float(covered), covered == 1))
-    dev = float(np.abs(b[inbox] - final[inbox]).max())
-    checks.append(('%s: box = whole-cell final map at the same points (max |difference|, e/A^3)' % label, dev, dev < 1e-4))
-    vac = inbox & (weight < 1e-3)
-    vm = float(abs(b[vac].mean())) if vac.any() else 1.0
+    arr, start, sampling, hcell = sm.read_box_map(box[0])
+    ok = (list(start) == info['first_index'] and list(sampling) == list(size) and arr.shape == bm['final'].shape
+          and np.allclose(arr, bm['final'], atol=1e-4) and np.allclose(hcell.parameters, cell.parameters, atol=1e-3))
+    checks = [('%s: box map written in the model frame (start %s, %s cells wide)'
+               % (label, start, '/'.join('%.2f' % x for x in info['span_cells'])), float(ok), ok)]
+    i0, m = np.array(info['first_index']), np.array(info['size'])
+    F, fv = np.array(cell.frac.mat), np.array(cell.frac.vec.tolist())
+    frac = np.array([a.pos.tolist() for ch in res['molecule'][0] for r in ch for a in r if not a.is_hydrogen()]) @ F.T + fv
+
+    def at(points_frac, grid):
+        g = np.rint(points_frac * size).astype(int) - i0
+        inside = np.all((g >= 0) & (g < m), axis=1)
+        return inside, grid[g[inside, 0], g[inside, 1], g[inside, 2]] if inside.any() else np.zeros(0)
+
+    inside, rho_atoms = at(frac, bm['fcalc'])
+    checks.append(('%s: every atom of the molecule inside the box (fraction)' % label, float(inside.mean()),
+                   bool(inside.all())))
+    img = []
+    for t in np.array(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1])).reshape(3, -1).T:
+        if t.any():
+            ins, v = at(frac + t, bm['fcalc'])
+            img.append(v)
+    img = np.concatenate(img)
+    ratio = float(np.abs(img).mean() / rho_atoms.mean()) if len(img) else 0.0
+    checks.append(('%s: no lattice image in the box (Fcalc at %d image atoms / at the atoms)' % (label, len(img)),
+                   ratio, ratio < 0.02))
+    vac = bm['weight'] < 1e-3
+    vm = float(abs(bm['final'][vac].mean())) if vac.any() else 1.0
     checks.append(('%s: vacuum in the box (|mean| where the envelope is ~0, e/A^3)' % label, vm, vm < 0.01))
-    e_box, e_all = float(b[inbox].sum() * vox), float(final.sum() * vox)
-    rel = abs(e_box - e_all) / abs(e_all)
-    checks.append(('%s: electrons in the box vs in the whole cell (relative difference)' % label, rel, rel < 0.005))
+    if not s['addback'].startswith('map'):
+        rel = abs(bm['fcalc'].sum() * vox - s['electrons_selection_one_copy']) / s['electrons_selection_one_copy']
+        checks.append(("%s: the box's Fcalc integrates to one molecule's electrons (relative error)" % label,
+                       rel, rel < 0.002))
     return checks
 
 

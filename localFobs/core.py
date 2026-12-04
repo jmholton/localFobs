@@ -703,7 +703,24 @@ def _dilate(arr, cell, radius):
     return out
 
 
-def envelope_mask(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0):
+def envelope_mask(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0,
+                  max_spacing=0.45):
+    """The envelope on the grid of `size`.  On a coarse grid (low resolution) the shrink step would be smeared by
+    interpolation, so the envelope is computed on a grid an integer number of times finer (spacing <= max_spacing A)
+    and sampled back at this grid's points.  See _envelope_on_grid for what it is."""
+    h = np.array(st.cell.parameters[:3]) / np.array(size)
+    f = np.maximum(1, np.ceil(h / max_spacing - 1e-9)).astype(int)
+    if (f == 1).all():
+        return _envelope_on_grid(st, size, sg, probe, shrink, b_add, hydrogens, lo, hi)
+    w, info = _envelope_on_grid(st, tuple(int(x) for x in np.array(size) * f), sg, probe, shrink, b_add, hydrogens,
+                                lo, hi)
+    w = np.ascontiguousarray(w[::f[0], ::f[1], ::f[2]])
+    info.update(fine_grid_factor=[int(x) for x in f], weight_mean=float(w.mean()),
+                weight_at_1=float((w > 0.999).mean()), weight_at_0=float((w < 0.001).mean()))
+    return w, info
+
+
+def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0):
     """Probability that each point of the whole-cell grid is inside the solvent-excluded envelope of the atoms of st
     (and of their symmetry copies, if sg is given).
 
@@ -790,28 +807,89 @@ def resample_map(path, cell, size):
     return out.reshape(size)
 
 
-def map_box(st, margin, one_cell=False):
-    """The fractional box around the atoms of st with `margin` A.  With one_cell=True (P1 maps of one molecule) the
-    box is cut to at most one cell along each axis, centred on the molecule, so it never holds a periodic image of
-    the molecule; the margin actually left on each side is reported.  Returns (FractionalBox, info)."""
-    fb = st.calculate_fractional_box(margin=margin)
-    lo, hi = np.array(fb.minimum.tolist()), np.array(fb.maximum.tolist())
-    tight = st.calculate_fractional_box(margin=0.0)
-    t_lo, t_hi = np.array(tight.minimum.tolist()), np.array(tight.maximum.tolist())
-    lengths = np.array(st.cell.parameters[:3])
-    if one_cell:
-        span = hi - lo
-        cut = span > 1.0
-        c = 0.5 * (lo + hi)
-        lo = np.where(cut, c - 0.5, lo)
-        hi = np.where(cut, c + 0.5 - 1e-6, hi)
-        fb = gemmi.FractionalBox()
-        fb.minimum = gemmi.Fractional(*lo)
-        fb.maximum = gemmi.Fractional(*hi)
-    used = np.minimum(t_lo - lo, hi - t_hi) * lengths     # A, approximate for oblique cells
-    info = dict(margin_requested=margin, margin_used=[float(x) for x in used],
-                span_cells=[float(x) for x in hi - lo], cut_to_one_cell=bool(one_cell and (hi - lo > 1 - 1e-5).any()))
-    return fb, info
+def _fft_size(n):
+    """The smallest even number >= n with no prime factor above 5."""
+    m = int(n) + (int(n) % 2)
+    while True:
+        k = m
+        for p in (2, 3, 5):
+            while k % p == 0:
+                k //= p
+        if k == 1:
+            return m
+        m += 2
+
+
+def _moved(st, cell_box, shift):
+    """A P1 copy of st in the box cell, positions shifted by -shift (Cartesian)."""
+    s = st.clone()
+    s.cell = cell_box
+    s.spacegroup_hm = 'P 1'
+    for ch in s[0]:
+        for r in ch:
+            for a in r:
+                a.pos = gemmi.Position(a.pos.x - shift.x, a.pos.y - shift.y, a.pos.z - shift.z)
+    s.setup_cell_images()
+    return s
+
+
+def p1_box_maps(sel, env_model, fcalc_model, fofc, cell, size, margin, fcd, sample_rate, envelope_kw, squash,
+                fcalc_scale, fofc_scale, addback_map=None):
+    """One molecule in vacuum: the box around sel (margin A) on the crystal cell's own grid, NOT cut from the periodic
+    P1 map.  A molecule can be longer than a cell edge (molecules interleave), so a box cut from the periodic map
+    would hold the molecule's own lattice image (or cut the molecule off).  Here
+      - the added-back Fcalc is computed for this one copy in a P1 cell the size of the box (F000 kept, vacuum 0;
+        the margin keeps its periodic images out of reach),
+      - the envelope is this one copy's,
+      - Fo-Fc is the crystal map read at the same grid points.
+    Returns (maps dict, info dict with the box's first grid index and size on the cell's grid)."""
+    n = np.array(size)
+    fb = sel.calculate_fractional_box(margin=margin)
+    i0 = np.floor(np.array(fb.minimum.tolist()) * n).astype(int)
+    i1 = np.ceil(np.array(fb.maximum.tolist()) * n).astype(int)
+    m = np.array([_fft_size(x) for x in i1 - i0 + 1])   # even (the half-l transform needs it), small factors
+    step = np.array(cell.parameters[:3]) / n
+    cell_box = gemmi.UnitCell(*(m * step), *cell.parameters[3:])
+    shift = cell.orthogonalize(gemmi.Fractional(*(i0 / n)))
+    idx = np.ix_(*[(i0[k] + np.arange(m[k])) % n[k] for k in range(3)])
+    fofc_b = fofc[idx]
+    if addback_map:
+        fcalc_b = resample_map(addback_map, cell, size)[idx]
+    else:
+        fcalc_b, _ = molecule_fcalc_map(_moved(fcalc_model, cell_box, shift), tuple(m), fcd, sample_rate)
+    if squash:
+        w_b, _ = envelope_mask(_moved(env_model, cell_box, shift), tuple(m), sg=None, **envelope_kw)
+    else:
+        w_b = np.ones(tuple(m))
+    final_b = fcalc_scale * fcalc_b + fofc_scale * w_b * fofc_b
+    vox = cell.volume / np.prod(n)
+    info = dict(margin=margin, first_index=[int(x) for x in i0], size=[int(x) for x in m], sampling=[int(x) for x in n],
+                span_cells=[float(x) for x in m / n], electrons_fcalc=float(fcalc_b.sum() * vox),
+                electrons_final=float(final_b.sum() * vox))
+    return dict(final=final_b, fofc=fofc_b, weight=w_b, fcalc=fcalc_b), info
+
+
+def write_box_map(arr, cell, sampling, first_index, path):
+    """Write a box map in the model's frame: header cell = the crystal cell, grid sampling = the cell's, start index
+    = first_index (as mapmask / map_box keep_origin do).  The box may extend past one cell."""
+    shape = np.array(arr.shape)
+    cell_box = gemmi.UnitCell(*(shape * np.array(cell.parameters[:3]) / np.array(sampling)), *cell.parameters[3:])
+    ccp4 = gemmi.Ccp4Map()
+    ccp4.grid = gemmi.FloatGrid(np.ascontiguousarray(arr, dtype=np.float32), cell_box, P1)
+    ccp4.update_ccp4_header()
+    for k in range(3):
+        ccp4.set_header_i32(5 + k, int(first_index[k]))      # NCSTART, NRSTART, NSSTART
+        ccp4.set_header_i32(8 + k, int(sampling[k]))         # NX, NY, NZ: grid sampling of the cell
+        ccp4.set_header_float(11 + k, float(cell.parameters[k]))
+    ccp4.write_ccp4_map(path)
+
+
+def read_box_map(path):
+    """A box map as written by write_box_map: (array, first index, sampling, cell)."""
+    m = gemmi.read_ccp4_map(path)
+    arr = np.array(m.grid, copy=True)
+    return (arr, [m.header_i32(5 + k) for k in range(3)], [m.header_i32(8 + k) for k in range(3)],
+            gemmi.UnitCell(*[m.header_float(11 + k) for k in range(6)]))
 
 
 def write_map(arr, cell, path, box=None, sg=None):
@@ -1095,18 +1173,25 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
     files = []
     maps = dict(final=final, fofc=fofc, weight=weight, fcalc=fcalc)
     prefix = '%s_%.2fA' % (tag, dmin)                 # e.g. 1u7r_1.15A, like <pdb_ID>_<Resolution>A
-    box = None
-    if box_margin:
-        box, summary['box'] = map_box(sel, box_margin, one_cell=p1)
-        if p1 and min(summary['box']['margin_used']) < 3.0:
-            say('# WARNING: the box is cut to one cell; only %.1f A is left between the molecule and the box edge, '
-                'so its periodic image may reach into the box' % min(summary['box']['margin_used']))
+    box, box_maps = None, None
+    if box_margin and p1:
+        box_maps, summary['box'] = p1_box_maps(
+            sel, env_model, src if not addback_map else None, fofc, cell, size, box_margin, fcd, sample_rate,
+            dict(probe=probe, shrink=shrink, b_add=mask_b_add, hydrogens=mask_hydrogens, lo=mask_lo, hi=mask_hi),
+            squash, fcalc_scale, fofc_scale, addback_map)
+    elif box_margin:
+        box = sel.calculate_fractional_box(margin=box_margin)
+        summary['box'] = dict(margin=box_margin, span_cells=[float(b - a) for a, b in
+                                                             zip(box.minimum.tolist(), box.maximum.tolist())])
     for name in (('final', 'fofc', 'weight', 'fcalc') if write_all else ('final',)):
         p = os.path.join(outdir, '%s_%s.ccp4' % (prefix, name))
         write_map(maps[name], cell, p, sg=out_sg)
         files.append(p)
-        if box is not None:
-            pb = os.path.join(outdir, '%s_%s_box.ccp4' % (prefix, name))
+        pb = os.path.join(outdir, '%s_%s_box.ccp4' % (prefix, name))
+        if box_maps is not None:
+            write_box_map(box_maps[name], cell, size, summary['box']['first_index'], pb)
+            files.append(pb)
+        elif box is not None:
             write_map(maps[name], cell, pb, box, sg=out_sg)
             files.append(pb)
     if mtz_out:
@@ -1123,4 +1208,5 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
     files.append(ps)
     say('# wrote ' + ' '.join(files))
     reflections = dict(hkl=hkl, k=kscale, Fo_abs=Fo_abs, Fmodel=Fmodel, isfree=isfree)
-    return dict(maps=maps, summary=summary, files=files, molecule=sel, reflections=reflections, _structure=st)
+    return dict(maps=maps, box_maps=box_maps, summary=summary, files=files, molecule=sel, reflections=reflections,
+                _structure=st)

@@ -137,7 +137,7 @@ All are keyword arguments of `localFobs.run` and options of the command line (`w
 | option | default | what it does |
 |---|---|---|
 | `outdir` | `localFobs_out` | where everything goes |
-| `box_margin` | `10` | also write the maps cut to a box this many Å around the selection (`*_box.ccp4`); `0` = whole cell only |
+| `box_margin` | `10` | also write the maps in a box this many Å around the selection (`*_box.ccp4`); `0` = whole cell only. With `p1=True` the box holds the one molecule in vacuum (see below) |
 | `write_all` | `True` | also write the Fo − Fc, weight and added-back maps (`--final-only` turns this off) |
 | `mtz_out` | `True` | `<prefix>_localFobs.mtz`, or give a path, or `False` (`--no-mtz`) |
 | `f_out`, `sigf_out`, `phi_out`, `free_out` | `FP`, `SIGFP`, `PHIFP`, `FREE` | the output mtz's labels |
@@ -169,7 +169,7 @@ File names start with `<id>[_<chains>][_P1]_<resolution>A`, e.g. `1u7r_1.15A` or
 | file | content |
 |---|---|
 | `..._final.ccp4` | **the map** over one whole unit cell, e/Å³, vacuum 0: fcalc_scale × added-back density + fofc_scale × weight × (Fo − Fc) |
-| `..._final_box.ccp4` | the same, cut to a box `box_margin` Å around the selection |
+| `..._final_box.ccp4` | the same in a box `box_margin` Å around the selection; with `p1=True`, the one molecule in vacuum (see below) |
 | `..._localFobs.mtz` | the final map's structure factors (amplitude, phase, approximate sigma, the input's free flags), complete to d_min, with F000 |
 | `..._fcalc(_box).ccp4` | the added-back density alone |
 | `..._fofc(_box).ccp4` | the whole-cell Fo − Fc map before the envelope |
@@ -179,6 +179,25 @@ File names start with `<id>[_<chains>][_P1]_<resolution>A`, e.g. `1u7r_1.15A` or
 
 The maps' headers carry the crystal's space group (or P1 with `p1=True`). The whole-cell maps are periodic, so a
 molecule that crosses the cell edge shows up in pieces at the faces. The `_box` maps are centred on the selection.
+
+**The P1 box: one molecule in vacuum.** With `p1=True` the `_box` maps are not cut out of the periodic whole-cell
+map.
+- **Why:** molecules in a crystal interleave, so one molecule is often longer than a cell edge. That holds for 41
+  of the 75 test entries, and 60 of 75 with the 10 Å margin added. A box cut from the periodic map would then hold
+  the molecule's own lattice image, or cut the molecule off.
+- **How it is built**, on the cell's own grid:
+  - the added-back Fcalc of this one molecule, with F000, computed in a P1 cell the size of the box;
+  - this molecule's envelope;
+  - the measured Fo − Fc read from the crystal map at the same grid points.
+- **The result:** the whole molecule, its observed difference density, and 0 everywhere else.
+- **How it is written:** in the model's own frame, like `mapmask` or `phenix.map_box` with the origin kept. The
+  header has the crystal cell and grid sampling, and a start index, so the box lies on top of the original
+  coordinates. It may extend past one cell along an axis.
+- **Reading it:** tools that read the box as given (ChimeraX, `mrcfile`, `localFobs.core.read_box_map`) see it as
+  is. Tools that wrap maps into one unit cell would fold it back.
+
+In the default symmetric mode the box is cut from the whole-cell map and shows the crystal around the selection, as
+`mapmask border` does.
 
 About the mtz: the map is the measured Fo − Fc only inside the envelope, so its structure factors are complete,
 including reflections that were never measured. SIGFP is fofc_scale × σ(Fobs)/k of the matching input reflection,
