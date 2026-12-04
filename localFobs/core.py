@@ -42,7 +42,7 @@ import urllib.request
 import numpy as np
 import gemmi
 
-__version__ = '0.4.0'
+__version__ = '0.5.0'
 # 0.2: probability mask (vdW + B + occupancy) replaced the Tc pseudo-atoms.
 # 0.3: crystal symmetry by default (P1 one-molecule optional); solvent-excluded envelope (probe / shrink);
 #      phenix.refine files; settable input / output labels; mtz output; squash on/off; scale factors;
@@ -580,14 +580,15 @@ def _erf(x, e=None):
     return np.sign(x) * y
 
 
-def atom_table(st, hydrogens=False):
+def atom_table(st, hydrogens=False, keep_zero=False):
     """The atoms of st as arrays for the envelope: Cartesian xyz, vdW radius, B, occupancy, altloc ('' = no altloc,
-    i.e. present in every conformer).  Hydrogens only with hydrogens=True; atoms at zero occupancy are skipped."""
+    i.e. present in every conformer).  Hydrogens only with hydrogens=True; atoms at zero occupancy are skipped
+    unless keep_zero."""
     rows = []
     for ch in st[0]:
         for r in ch:
             for a in r:
-                if (a.is_hydrogen() and not hydrogens) or a.occ <= 0:
+                if (a.is_hydrogen() and not hydrogens) or (a.occ <= 0 and not keep_zero):
                     continue
                 # gemmi's "no altloc" is '\0'; kept as '' in a plain list, because numpy strips '\0' to '' in string
                 # arrays and even in comparisons of object arrays, so testing against '\0' in numpy silently fails
@@ -762,32 +763,34 @@ def _dilate(arr, cell, radius, step=(1, 1, 1), tile=32):
 
 
 def envelope_mask(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0,
-                  max_spacing=0.45, method='fast'):
+                  max_spacing=0.45, method='fast', occupancy='full'):
     """The envelope on the grid of `size`, by one of two methods:
       'fast'  (default) Tc_maskify-style: one smooth pseudo-atom per atom, summed in gemmi (seconds); no probe is
               rolled.  See _fast_envelope.
       'probe' the probabilistic solvent-excluded envelope: blurred spheres, then the probe rolled back by a grey
               dilation (minutes on a big cell).  See _envelope_on_grid.
     Both put a lone atom's 0.5 point near vdW + probe - shrink and treat occupancies, altlocs and symmetry alike.
+    occupancy: 'full' (default) builds the envelope as if every atom were at occupancy 1 (all conformers present);
+    'weighted' uses the modelled occupancies (see _envelope_atoms).
     For 'probe' on a coarse grid (low resolution) the shrink step would be smeared by interpolation, so the
     envelope is computed on a grid an integer number of times finer (spacing <= max_spacing A) and sampled back at
     this grid's points."""
     if method == 'fast':
-        return _fast_envelope(st, size, sg, probe, shrink, b_add, hydrogens, lo, hi)
+        return _fast_envelope(st, size, sg, probe, shrink, b_add, hydrogens, lo, hi, occupancy)
     if method != 'probe':
         raise ValueError("envelope method must be 'fast' or 'probe', not %r" % (method,))
     h = np.array(st.cell.parameters[:3]) / np.array(size)
     f = np.maximum(1, np.ceil(h / max_spacing - 1e-9)).astype(int)
     if (f == 1).all():
-        return _envelope_on_grid(st, size, sg, probe, shrink, b_add, hydrogens, lo, hi)
+        return _envelope_on_grid(st, size, sg, probe, shrink, b_add, hydrogens, lo, hi, occupancy=occupancy)
     w, info = _envelope_on_grid(st, tuple(int(x) for x in np.array(size) * f), sg, probe, shrink, b_add, hydrogens,
-                                lo, hi, step=tuple(int(x) for x in f))
+                                lo, hi, step=tuple(int(x) for x in f), occupancy=occupancy)
     info.update(fine_grid_factor=[int(x) for x in f])
     return w, info
 
 
 def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0,
-                      step=(1, 1, 1)):
+                      step=(1, 1, 1), occupancy='full'):
     """Probability that each point of the whole-cell grid is inside the solvent-excluded envelope of the atoms of st
     (and of their symmetry copies, if sg is given).
 
@@ -798,14 +801,14 @@ def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydro
     shared atoms plus conformer L's atoms (present, given L), and the conformers are mixed by L's local occupancy
     Q_L (occupancy-weighted share of L's atoms near x):  P = sum_L Q_L P_L + (1 - sum_L Q_L) P_shared.
     Atoms with no altloc but occupancy < 1 (partial ligands, partial residues) are handled the same way, as one more
-    such set.
+    such set.  (With occupancy='full', the default, every atom is taken at occupancy 1 and there are no sets.)
     Then the probe is rolled back: solvent = grey dilation of (1 - P) by the shrink radius, P_env = 1 - solvent.
     For a lone atom this puts P_env = 0.5 at about vdW + probe - shrink (1.9 A for carbon with the defaults); in
     crevices too narrow for the probe the envelope stays filled.
     weight = clip((P_env - lo) / (hi - lo), 0, 1); by default weight = P_env.  Returns (weight, info), the weight
     at every step-th point of the grid (size / step points per axis)."""
     cell = st.cell
-    E = _envelope_atoms(st, size, sg, hydrogens)
+    E = _envelope_atoms(st, size, sg, hydrogens, occupancy)
     tab, wt, finish, S = E['tab'], E['wt'], E['finish'], E['shared']
     R = tab['vdw'] + probe
     sig = np.sqrt(np.maximum(tab['b'] + b_add, 1.0) / (8 * np.pi ** 2))
@@ -834,23 +837,32 @@ def _envelope_on_grid(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydro
     else:
         P = np.ascontiguousarray(P[::step[0], ::step[1], ::step[2]])
     weight = np.clip((P - lo) / (hi - lo), 0, 1)
-    info = dict(method='probe', n_atoms=E['n_atoms'], n_atoms_with_symmetry=E['n_atoms_with_symmetry'],
-                hydrogens=hydrogens, conformer_sets=list(E['sets']), probe=probe, shrink=shrink, b_add=b_add, lo=lo,
+    info = dict(method='probe', occupancy=occupancy, n_atoms=E['n_atoms'],
+                n_atoms_with_symmetry=E['n_atoms_with_symmetry'], hydrogens=hydrogens, conformer_sets=list(E['sets']),
+                probe=probe, shrink=shrink, b_add=b_add, lo=lo,
                 hi=hi, weight_mean=float(weight.mean()), weight_at_1=float((weight > 0.999).mean()),
                 weight_at_0=float((weight < 0.001).mean()))
     return weight, info
 
 
-def _envelope_atoms(st, size, sg, hydrogens):
+def _envelope_atoms(st, size, sg, hydrogens, occupancy='full'):
     """The atoms an envelope is built from, shared by both methods:
       tab     the model's own atoms (atom_table);
       wt      per-atom symmetry weight: every envelope grid is a sum over atoms, so the model's own atoms are summed
               and `finish` sums the grid over the symmetry operators (an atom on a special position, kept once per
               distinct copy, counts copies / operators); all 1 without symmetry;
       shared  atoms with no altloc and full occupancy (in every conformer);
-      sets    the mutually exclusive sets: one per altloc letter, plus the partial-occupancy atoms with no altloc."""
+      sets    the mutually exclusive sets: one per altloc letter, plus the partial-occupancy atoms with no altloc.
+    occupancy='full' (default): every atom as if at occupancy 1, every conformer and zero-occupancy atoms included,
+    so all atoms are shared and there are no sets (the region the model can do something about).  'weighted': as
+    modelled."""
+    if occupancy not in ('full', 'weighted'):
+        raise ValueError("occupancy must be 'full' or 'weighted', not %r" % (occupancy,))
     cell = st.cell
-    tab0 = atom_table(st, hydrogens)
+    tab0 = atom_table(st, hydrogens, keep_zero=occupancy == 'full')
+    if occupancy == 'full':
+        tab0['occ'] = np.ones(len(tab0['occ']))
+        tab0['alt'] = [''] * len(tab0['alt'])
     tab = expand_symmetry(tab0, cell, sg)
     if 'src' in tab:
         n_ops = len(list(sg.operations()))
@@ -969,20 +981,22 @@ def _pseudo_density(cell, size, xyz, B, weights):
     return np.array(dc.grid, dtype=float).ravel()
 
 
-def _fast_envelope(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0):
+def _fast_envelope(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogens=False, lo=0.0, hi=1.0,
+                   occupancy='full'):
     """The fast envelope, Tc_maskify's recipe with the probe envelope's parameters.
     Each atom is a smooth pseudo-atom: its solvent is exp(-w_i rho(x - x_i; B_i)), so a lone atom leaves solvent
     1/2 at r50 = vdW + probe - shrink (the probe envelope's 0.5 point; 1.9 A for carbon) and, at B = 0, 1 % at its
     centre (Tc_maskify's choice).  B_i = B0(r50) + the atom's B + b_add widens the edge for mobile atoms; w_i keeps
     the 0.5 point at r50.  Atoms are combined as in the probe envelope (independent atoms: log(1 - P) adds up;
-    altloc letters and partial-occupancy atoms as mutually exclusive sets mixed by local occupancy).
+    with occupancy='weighted', altloc letters and partial-occupancy atoms as mutually exclusive sets mixed by local
+    occupancy; with 'full', the default, every atom at occupancy 1).
     No probe is rolled: a crevice fills only as far as its neighbours' tails add up, so narrow gaps between two
     atoms stay more open than in the probe envelope, while pockets surrounded by many atoms fill.
     Returns (weight, info) as envelope_mask."""
     cell = st.cell
-    E = _envelope_atoms(st, size, sg, hydrogens)
+    E = _envelope_atoms(st, size, sg, hydrogens, occupancy)
     tab, wt, finish, S = E['tab'], E['wt'], E['finish'], E['shared']
-    r50 = np.maximum(tab['vdw'] + probe - shrink, 0.5)
+    r50 =np.maximum(tab['vdw'] + probe - shrink, 0.5)
     B = _pseudo_b0(r50) + np.maximum(tab['b'], 0.0) + b_add
     B = np.maximum(B, 1.0)
     w = np.log(2) / _pseudo_rho(r50, B) * wt
@@ -998,8 +1012,9 @@ def _fast_envelope(st, size, sg=None, probe=1.1, shrink=0.9, b_add=0.0, hydrogen
 
     P = _mix_conformers(logS, set_grids()).reshape(size)
     weight = np.clip((P - lo) / (hi - lo), 0, 1)
-    info = dict(method='fast', n_atoms=E['n_atoms'], n_atoms_with_symmetry=E['n_atoms_with_symmetry'],
-                hydrogens=hydrogens, conformer_sets=list(E['sets']), probe=probe, shrink=shrink, b_add=b_add, lo=lo,
+    info = dict(method='fast', occupancy=occupancy, n_atoms=E['n_atoms'],
+                n_atoms_with_symmetry=E['n_atoms_with_symmetry'], hydrogens=hydrogens, conformer_sets=list(E['sets']),
+                probe=probe, shrink=shrink, b_add=b_add, lo=lo,
                 hi=hi, pseudo_b0_carbon=float(_pseudo_b0([max(1.7 + probe - shrink, 0.5)])[0]),
                 weight_mean=float(weight.mean()), weight_at_1=float((weight > 0.999).mean()),
                 weight_at_0=float((weight < 0.001).mean()))
@@ -1204,9 +1219,10 @@ def prepare_model(st, hydrogens='auto', monlib=None, download_dir='pdbredo'):
 
 def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs_out', download_dir='pdbredo',
         fobs_label=None, sigf_label=None, fcalc_label=None, phicalc_label=None, free_label=None, free_value=None,
-        waters='none', ligands=True, water_dist=3.5, free='exclude',
+        waters='none', ligands=True, water_dist=3.5, free='exclude', region='molecule',
         squash=True, fofc_scale=1.0, fcalc_scale=1.0,
         envelope='fast', probe=1.1, shrink=0.9, mask_b_add=0.0, mask_hydrogens=False, mask_lo=0.0, mask_hi=1.0,
+        mask_occupancy='full',
         addback_model=None, addback_map=None, fcalc_dmin=None,
         mtz_out=True, f_out='FP', sigf_out='SIGFP', phi_out='PHIFP', free_out='FREE', with_f000=True,
         box_margin=10.0, write_all=True, sample_rate=3.0,
@@ -1220,6 +1236,10 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
                     True: one copy of the selection only, no symmetry mates, in P1
       waters        'none' | 'chain' (filed under the chains) | 'all' | 'near' (any symmetry image within water_dist A)
       ligands       keep the non-polymer residues filed under the chains (default True)
+      region        'molecule' (default): the selection's own density;  'solvent': the inverse, the region outside the
+                    selection's envelope (1 - envelope), holding the observed density minus the selected atoms:
+                    Fo-Fc + the atoms not selected (waters, unless waters= puts them in the selection) + the bulk
+                    solvent model, F000 included.  Needs the crystal's symmetry (not p1).
     Input data (labels found automatically when not given; refmac / PDB-REDO and phenix.refine names known)
       fobs_label, sigf_label, free_label, free_value, fcalc_label / phicalc_label (the program's total-model Fcalc,
       used for the absolute scale; without one, the scale is fitted to Fobs)
@@ -1235,9 +1255,14 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
       mask_b_add    A^2 added to every atom's B for the envelope (softer, wider edge)
       mask_hydrogens  include H atoms in the envelope (default False, as in bulk-solvent masks)
       mask_lo/hi    weight = clip((P - lo) / (hi - lo), 0, 1)
+      mask_occupancy  'full' (default): every atom as if at occupancy 1, all conformers present: the voxels the
+                    model could do anything about (the added-back Fcalc keeps the real occupancies, so weighting
+                    Fo-Fc by occupancy as well would count it twice);  'weighted': the modelled occupancies, altlocs
+                    as mutually exclusive sets
     Added-back density (default: Fcalc of the selected atoms of the refined model)
       addback_model another coordinate file to add back instead (same cell; the envelope then follows its atoms)
-      addback_map   a CCP4 map with vacuum at 0 to add back instead (same cell)
+      addback_map   a CCP4 map with vacuum at 0 to add back instead (same cell); with region='solvent', a solvent
+                    model map (absolute scale) to use instead of the atoms not selected + bulk solvent
       fcalc_dmin    resolution of the added-back Fcalc (default: the data's d_min)
     Output
       outdir, box_margin (also write maps boxed this many A around the selection; 0 = whole cell only),
@@ -1248,11 +1273,17 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
       tls           'auto' (add the cif's TLS to its B-factors if that matches the model Fcalc better) | 'add' | 'no'
       fc_source     'gemmi' (default): Fo-Fc against our own Fcalc of the model; 'refmac': against the mtz's
     Returns dict(maps=dict(final, fofc, weight, fcalc), summary=dict, files=list, ...)."""
+    if region not in ('molecule', 'solvent'):
+        raise ValueError("region must be 'molecule' or 'solvent', not %r" % (region,))
+    if region == 'solvent' and p1:
+        raise ValueError("region='solvent' needs the crystal's symmetry: the other copies are not solvent (p1=False)")
+    if region == 'solvent' and addback_model:
+        raise ValueError("region='solvent' takes addback_map (a solvent model map), not addback_model")
     if pdb_id is not None and (cif is None or mtz is None):
         cif, mtz = fetch_pdbredo(pdb_id, download_dir)
     chains = parse_chains(chain)
     tag = (pdb_id or os.path.splitext(os.path.basename(cif))[0]).lower()
-    tag += ('_' + ''.join(chains) if chains else '') + ('_P1' if p1 else '')
+    tag += ('_' + ''.join(chains) if chains else '') + ('_P1' if p1 else '') + ('_solvent' if region == 'solvent' else '')
     os.makedirs(outdir, exist_ok=True)
     say = print if verbose else (lambda *a, **k: None)
 
@@ -1350,6 +1381,33 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
         fcalc = resample_map(addback_map, cell, size)
         f000 = float(fcalc.sum() * vox)
         addback = 'map %s' % addback_map
+    elif region == 'solvent':
+        # the observed density minus the selected atoms, apart from Fo-Fc: the atoms not selected + the bulk solvent
+        # (Fmodel - F_atoms: the program's bulk where it has one, else ours, as subtracted in Fo-Fc), whose F000 is
+        # the fitted flat model's, k_sol x the solvent volume
+        rho_all, f000_all = molecule_fcalc_map(st, size, fcd, sample_rate, sg=sg)
+        rho_sel, f000_sel = molecule_fcalc_map(sel, size, fcd, sample_rate, sg=sg)
+        dB = Fmodel - Fa
+        # like the atoms' Fcalc, the bulk model is complete: reflections missing from the mtz (beamstop, edges)
+        # get our fitted bulk, tapered as in Fmodel; without the low-order terms the solvent level would sink
+        # toward the cell's mean
+        hkl_all = gemmi.make_miller_array(cell, sg, fcd, 0, True).astype(np.int32)
+        hm = hkl_all[match_reflections(hkl_all, hkl, sg) < 0]
+        inv_m = cell.calculate_1_d2_array(hm)
+        taper_m = 0.5 - 0.5 * np.cos(np.pi * np.clip((1.0 / np.sqrt(np.maximum(inv_m, 1e-12)) - 3.0) / 2.0, 0, 1))
+        Fm_m = mask_fcalc(st, hm, dmin)[0] if len(hm) else np.zeros(0, complex)
+        rho_bulk, size_b = difference_map(
+            cell, sg, np.vstack([hkl, hm]),
+            np.concatenate([np.where(np.isfinite(dB), dB, 0), taper_m * k_sol * np.exp(-B_sol * inv_m / 4.0) * Fm_m]),
+            sample_rate)
+        if tuple(size_b) != tuple(size):
+            raise RuntimeError('bulk-solvent map grid %s differs from the Fo-Fc grid %s' % (size_b, size))
+        f000_bulk = k_sol * solvent_fraction * cell.volume
+        fcalc = rho_all - rho_sel + rho_bulk + f000_bulk / cell.volume
+        del rho_all, rho_sel, rho_bulk
+        f000 = f000_all - f000_sel + f000_bulk
+        addback = ('atoms not selected + bulk solvent (k_sol %.3f, B_sol %.1f, %.0f e; %d reflections missing from '
+                   'the mtz filled)' % (k_sol, B_sol, f000_bulk, len(hm)))
     else:
         src = sel
         addback = 'Fcalc of the selected atoms'
@@ -1366,34 +1424,55 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
         fcalc, f000 = molecule_fcalc_map(src, size, fcd, sample_rate, sg=map_sg)
     if squash:
         weight, minfo = envelope_mask(env_model, size, sg=map_sg, probe=probe, shrink=shrink, b_add=mask_b_add,
-                                      hydrogens=mask_hydrogens, lo=mask_lo, hi=mask_hi, method=envelope)
+                                      hydrogens=mask_hydrogens, lo=mask_lo, hi=mask_hi, method=envelope,
+                                      occupancy=mask_occupancy)
+        if region == 'solvent':
+            np.subtract(1, weight, out=weight)
     else:
         weight, minfo = np.ones(size), dict(squash=False)
 
-    # 7. combine
+    # 7. combine.  molecule: the selection's Fcalc + its envelope's share of Fo-Fc.  solvent: everything outside the
+    #    selection's envelope (the solvent model as well as Fo-Fc), so the selection's region is 0.
     squashed = weight * fofc
-    final = fcalc_scale * fcalc + fofc_scale * squashed
+    if region == 'solvent':
+        final = fcalc_scale * weight * fcalc + fofc_scale * squashed
+    else:
+        final = fcalc_scale * fcalc + fofc_scale * squashed
     vac = weight < 1e-3
+    bulk_region = weight > 0.999
     summary = dict(id=tag, version=__version__, cif=cif, mtz=mtz, labels=data['labels'], spacegroup=sg.hm,
                    output_spacegroup=out_sg.hm, p1=p1, cell=list(cell.parameters), d_min=dmin, grid=list(size),
                    grid_spacing=[cell.parameters[i] / size[i] for i in range(3)],
                    n_reflections=int(len(hkl)), n_measured=int(meas.sum()), n_free=int(isfree.sum()), free=free,
                    scale=sc, shells=shells, hydrogens=dict(n=n_h, note=h_note), selection=selinfo, waters=waters,
-                   ligands=ligands, squash=squash, envelope=minfo, fofc_scale=fofc_scale, fcalc_scale=fcalc_scale,
-                   addback=addback, fcalc_dmin=fcd, electrons_selection_one_copy=float(electron_count(sel)),
+                   ligands=ligands, region=region, squash=squash, envelope=minfo, fofc_scale=fofc_scale,
+                   fcalc_scale=fcalc_scale, addback=addback, fcalc_dmin=fcd,
+                   electrons_selection_one_copy=float(electron_count(sel)),
                    F000_addback=float(f000), electrons_addback_map=float(fcalc.sum() * vox),
-                   electrons_squashed_fofc=float(squashed.sum() * vox),
+                   electrons_squashed_fofc=float(squashed.sum() * vox), electrons_final=float(final.sum() * vox),
                    final_min=float(final.min()), final_max=float(final.max()), final_mean=float(final.mean()),
-                   vacuum_mean=float(final[vac].mean()) if squash and vac.any() else None,
-                   vacuum_rms=float(np.sqrt((final[vac] ** 2).mean())) if squash and vac.any() else None)
+                   vacuum_mean=float(final[vac].mean()) if squash and vac.any() and region == 'molecule' else None,
+                   vacuum_rms=(float(np.sqrt((final[vac] ** 2).mean())) if squash and vac.any() and region == 'molecule'
+                               else None))
+    if region == 'solvent':
+        # the density where the solvent weight is 1: the bulk solvent level and its spread
+        summary.update(solvent_fraction_weight_1=float(bulk_region.mean()),
+                       solvent_mean=float(final[bulk_region].mean()) if bulk_region.any() else None,
+                       solvent_rms=float(final[bulk_region].std()) if bulk_region.any() else None,
+                       bulk_k_sol=float(k_sol), bulk_B_sol=float(B_sol))
     say('# selection: chains %s, %d waters, %d ligands; %.1f electrons per copy; envelope %s'
         % (' '.join(selinfo['chains']), selinfo['n_waters'], selinfo['n_ligands'], summary['electrons_selection_one_copy'],
-           '%s, probe %.2f shrink %.2f B+%.0f' % (envelope, probe, shrink, mask_b_add) if squash
+           '%s, probe %.2f shrink %.2f B+%.0f, occupancy %s%s' % (envelope, probe, shrink, mask_b_add, mask_occupancy,
+                                                                ', inverted (solvent region)' if region == 'solvent'
+                                                                else '') if squash
            else 'off (all Fo-Fc kept)'))
     say('# added back: %s (x %.3g); Fo-Fc x %.3g adds %.1f e; final map %.2f .. %.2f e/A^3%s'
         % (addback, fcalc_scale, fofc_scale, fofc_scale * summary['electrons_squashed_fofc'], summary['final_min'],
            summary['final_max'], '' if summary['vacuum_mean'] is None else
            ', vacuum %.4f +- %.4f' % (summary['vacuum_mean'], summary['vacuum_rms'])))
+    if summary.get('solvent_mean') is not None:
+        say('# solvent region (weight 1, %.1f %% of the cell): %.4f +- %.4f e/A^3'
+            % (100 * summary['solvent_fraction_weight_1'], summary['solvent_mean'], summary['solvent_rms']))
 
     files = []
     maps = dict(final=final, fofc=fofc, weight=weight, fcalc=fcalc)
@@ -1403,9 +1482,9 @@ def run(pdb_id=None, chain=None, cif=None, mtz=None, p1=False, outdir='localFobs
         box_maps, summary['box'] = p1_box_maps(
             sel, env_model, src if not addback_map else None, fofc, cell, size, box_margin, fcd, sample_rate,
             dict(probe=probe, shrink=shrink, b_add=mask_b_add, hydrogens=mask_hydrogens, lo=mask_lo, hi=mask_hi,
-                 method=envelope),
+                 method=envelope, occupancy=mask_occupancy),
             squash, fcalc_scale, fofc_scale, addback_map)
-    elif box_margin:
+    elif box_margin and region == 'molecule':           # the solvent region fills the cell: no box
         box = sel.calculate_fractional_box(margin=box_margin)
         summary['box'] = dict(margin=box_margin, span_cells=[float(b - a) for a, b in
                                                              zip(box.minimum.tolist(), box.maximum.tolist())])

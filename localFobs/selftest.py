@@ -186,7 +186,11 @@ def basic_checks(pdb_id='1u7r', chain='A', workdir='selftest_out', download_dir=
 
 def synthetic_test(pdb_id='1u7r', chain='A', shake=0.25, delete_frac=0.05, seed=0, free='include',
                    workdir='selftest_out', download_dir='pdbredo', k_sol=0.40, B_sol=50.0, probe=1.1, shrink=0.9,
-                   mask_b_add=0.0, envelope='fast'):
+                   mask_b_add=0.0, envelope='fast', mask_occupancy='full', solvent=False):
+    """A known answer: data made from the model T (its chains only, B as read) with a flat bulk solvent (k_sol,
+    B_sol), refined model M = T shaken by `shake` A with a fraction of the chosen chain's side chains deleted.  Checks
+    the scale, the map of `chain` against T's, and how much of the deleted side chains comes back.  With solvent=True
+    also the solvent region (region='solvent') against its truth, (1 - envelope) x (T's atoms - M's + T's bulk)."""
     rng = np.random.default_rng(seed)
     cif, mtz_path = sm.fetch_pdbredo(pdb_id, download_dir)
     data = sm.read_reflections(mtz_path)
@@ -242,7 +246,8 @@ def synthetic_test(pdb_id='1u7r', chain='A', shake=0.25, delete_frac=0.05, seed=
 
     res = sm.run(cif=cif_m, mtz=mtz_m, chain=chain, p1=True, outdir=os.path.join(workdir, 'synthetic'),
                  hydrogens='no', tls='no', free=free, verbose=False, write_all=False, mtz_out=False,
-                 download_dir=download_dir, envelope=envelope, probe=probe, shrink=shrink, mask_b_add=mask_b_add)
+                 download_dir=download_dir, envelope=envelope, probe=probe, shrink=shrink, mask_b_add=mask_b_add,
+                 mask_occupancy=mask_occupancy)
     s = res['summary']
     size = tuple(s['grid'])
     ratio = res['reflections']['k'] / k_true
@@ -271,8 +276,8 @@ def synthetic_test(pdb_id='1u7r', chain='A', shake=0.25, delete_frac=0.05, seed=
     snr = float((vt - vm).mean() / err_model) if len(deleted) else 0.0
     info = dict(weight_at_deleted=w_del, recovered=recovered, recovered_unmasked=recovered_open, deleted_snr=snr,
                 err_ratio=err_final / err_model, err_ratio_unmasked=err_open / err_model, slope=slope, probe=probe,
-                shrink=shrink, mask_b_add=mask_b_add, envelope=envelope)
-    label = '%s envelope probe %g shrink %g B+%g' % (envelope, probe, shrink, mask_b_add)
+                shrink=shrink, mask_b_add=mask_b_add, envelope=envelope, mask_occupancy=mask_occupancy)
+    label = '%s envelope probe %g shrink %g B+%g, occupancy %s' % (envelope, probe, shrink, mask_b_add, mask_occupancy)
     checks = [
         ('scale recovered: median k_fit / k_true', float(np.median(ratio)), abs(np.median(ratio) - 1) < 0.02),
         ('scale recovered: 5-95 % range of k_fit / k_true', float(np.percentile(ratio, 95) - np.percentile(ratio, 5)),
@@ -286,8 +291,44 @@ def synthetic_test(pdb_id='1u7r', chain='A', shake=0.25, delete_frac=0.05, seed=
         ('INFO deleted side chains: brought back after the mask (%s; mask weight there %.2f)' % (label, w_del),
          recovered, None),
     ]
+    if solvent:
+        checks += _solvent_checks(cif_m, mtz_m, T, M, cell, sg, dmin, k_sol, B_sol, info,
+                                  os.path.join(workdir, 'synthetic_solvent'), download_dir, free=free, hydrogens='no',
+                                  tls='no', envelope=envelope, probe=probe, shrink=shrink, mask_b_add=mask_b_add,
+                                  mask_occupancy=mask_occupancy)
     res['synthetic'] = info
     return checks, res
+
+
+def _solvent_checks(cif_m, mtz_m, T, M, cell, sg, dmin, k_sol, B_sol, info, outdir, download_dir, **kw):
+    """region='solvent' on the synthetic data: everything outside the model's envelope, against its truth
+    (1 - envelope) x (T's atoms - M's atoms + T's bulk solvent, F000 = k_sol x T's solvent volume), with every
+    reflection to d_min (the data lack what the real mtz lacks, e.g. the beamstop's).  The deleted side chains are
+    outside M's envelope, so they belong to the truth too."""
+    rs = sm.run(cif=cif_m, mtz=mtz_m, region='solvent', outdir=outdir, verbose=False, write_all=False, mtz_out=False,
+                download_dir=download_dir, **kw)
+    ss, m = rs['summary'], rs['maps']
+    size = tuple(ss['grid'])
+    rho_T, _ = sm.molecule_fcalc_map(T, size, dmin, sg=sg)
+    rho_M, _ = sm.molecule_fcalc_map(M, size, dmin, sg=sg)
+    hkl_all = gemmi.make_miller_array(cell, sg, dmin, 0, True).astype(np.int32)   # the truth has every reflection
+    Fm_T, frac_T = sm.mask_fcalc(T, hkl_all, dmin)
+    bulk, _ = sm.difference_map(cell, sg, hkl_all,
+                                k_sol * np.exp(-B_sol * cell.calculate_1_d2_array(hkl_all) / 4) * Fm_T)
+    truth = m['weight'] * (rho_T - rho_M + bulk + k_sol * frac_T)
+    del rho_T, rho_M, bulk
+    one = m['weight'] > 0.999
+    level = float(m['final'][one].mean() - truth[one].mean())
+    cc = float(np.corrcoef(m['final'].ravel(), truth.ravel())[0, 1])
+    rel = float(np.sqrt(((m['final'] - truth) ** 2).mean() / (truth ** 2).mean()))
+    info.update(solvent_mean=ss['solvent_mean'], solvent_truth_mean=float(truth[one].mean()), solvent_level_err=level,
+                solvent_cc=cc, solvent_rel_rms_err=rel, solvent_fraction_weight_1=ss['solvent_fraction_weight_1'])
+    return [
+        ('solvent region: density where the solvent weight is 1, minus the truth (e/A^3; truth %.3f)'
+         % truth[one].mean(), level, abs(level) < 0.02),
+        ('solvent region: map vs its truth (correlation)', cc, cc > 0.8),
+        ('INFO solvent region: rms error / rms truth', rel, None),
+    ]
 
 
 def _report(title, checks):
@@ -308,8 +349,9 @@ def main(argv=None):
     chain = argv[1] if len(argv) > 1 else 'A'
     ok = _report('basic checks, %s chain %s' % (pdb_id, chain), basic_checks(pdb_id, chain)[0])
     for free in ('include', 'exclude'):
-        ok &= _report('synthetic truth test, %s chain %s, free set %sd' % (pdb_id, chain, free),
-                      synthetic_test(pdb_id, chain, free=free)[0])
+        ok &= _report('synthetic truth test, %s chain %s, free set %sd%s' % (
+            pdb_id, chain, free, ', and the solvent region' if free == 'include' else ''),
+                      synthetic_test(pdb_id, chain, free=free, solvent=free == 'include')[0])
     print('ALL PASSED' if ok else 'SOME CHECKS FAILED')
     return 0 if ok else 1
 

@@ -122,7 +122,7 @@ def _centre_value(method):
 @pytest.mark.parametrize('method', ['fast', 'probe'])
 def test_altloc_conformers_are_weighted_by_occupancy(method):
     st = _one_site_structure([('A', 0.7, (10, 15, 15)), ('B', 0.3, (20, 15, 15)), ('\0', 1.0, (15, 5, 15))])
-    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0, method=method)
+    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0, method=method, occupancy='weighted')
     p0 = _centre_value(method)
     assert abs(_value_at(w, st, (10, 15, 15)) - 0.7 * p0) < 0.01
     assert abs(_value_at(w, st, (20, 15, 15)) - 0.3 * p0) < 0.01
@@ -133,8 +133,23 @@ def test_altloc_conformers_are_weighted_by_occupancy(method):
 @pytest.mark.parametrize('method', ['fast', 'probe'])
 def test_partial_occupancy_without_altloc(method):
     st = _one_site_structure([('\0', 0.4, (15, 15, 15))])
-    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0, method=method)
+    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0, method=method, occupancy='weighted')
     assert abs(_value_at(w, st, (15, 15, 15)) - 0.4 * _centre_value(method)) < 0.01
+
+
+@pytest.mark.parametrize('method', ['fast', 'probe'])
+def test_full_occupancy_envelope_counts_every_atom_once(method):
+    """The default: every atom as if at occupancy 1 (altlocs, partial and zero-occupancy atoms alike), so each site
+    has the envelope of a lone full atom."""
+    sites = [('A', 0.7, (10, 15, 15)), ('B', 0.3, (20, 15, 15)), ('\0', 0.4, (15, 25, 15)), ('\0', 0.0, (15, 5, 15))]
+    st = _one_site_structure(sites)
+    w, info = core.envelope_mask(st, (60, 60, 60), probe=0.0, shrink=0.0, method=method)
+    assert info['occupancy'] == 'full' and info['conformer_sets'] == [] and info['n_atoms'] == 4
+    for _, _, xyz in sites:
+        assert abs(_value_at(w, st, xyz) - _centre_value(method)) < 0.01
+    full1 = _one_site_structure([('\0', 1.0, xyz) for _, _, xyz in sites])
+    w1, _ = core.envelope_mask(full1, (60, 60, 60), probe=0.0, shrink=0.0, method=method, occupancy='weighted')
+    assert np.abs(w - w1).max() < 1e-6                  # the same as the same atoms written at occupancy 1
 
 
 def test_fast_envelope_half_point_is_vdw_plus_probe_minus_shrink():
@@ -188,15 +203,15 @@ def _expanded_p1(st, sg):
     return out
 
 
-@pytest.mark.parametrize('method', ['fast', 'probe'])
-def test_symmetric_envelope_equals_the_explicit_copies(files, method):
+@pytest.mark.parametrize('method,occupancy', [('fast', 'full'), ('fast', 'weighted'), ('probe', 'weighted')])
+def test_symmetric_envelope_equals_the_explicit_copies(files, method, occupancy):
     """Symmetric mode accumulates the model's own atoms and sums over the operators: the same envelope as all the
-    copies written out in P1 (altloc and partial-occupancy sets included)."""
+    copies written out in P1 (with 'weighted', altloc and partial-occupancy sets included)."""
     st = gemmi.read_structure(files[0])
     sg = gemmi.SpaceGroup(SG)
     size = (60, 52, 44)                                  # 0.5 A: the probe envelope is built on a 2x finer grid
-    w_sym, info = core.envelope_mask(st, size, sg=sg, shrink=0.0, method=method)
-    w_p1, _ = core.envelope_mask(_expanded_p1(st, sg), size, sg=None, shrink=0.0, method=method)
+    w_sym, info = core.envelope_mask(st, size, sg=sg, shrink=0.0, method=method, occupancy=occupancy)
+    w_p1, _ = core.envelope_mask(_expanded_p1(st, sg), size, sg=None, shrink=0.0, method=method, occupancy=occupancy)
     if method == 'probe':
         assert info['fine_grid_factor'] == [2, 2, 2]
     assert np.abs(w_sym - w_p1).max() < 1e-5
@@ -300,6 +315,27 @@ def test_add_back_a_map_or_a_model(files, tmp_path, sym_run):
     assert np.corrcoef(r['maps']['fcalc'].ravel(), sym_run['maps']['fcalc'].ravel())[0, 1] > 0.9999
     r = core.run(cif=cif, mtz=mtz, addback_model=cif, outdir=str(tmp_path / 'model'), mtz_out=False, **FAST)
     assert np.allclose(r['maps']['final'], sym_run['maps']['final'], atol=1e-5)
+
+
+def test_solvent_region(files, tmp_path, sym_run):
+    """region='solvent': the inverse of the selection's envelope, holding the observed density minus the selected
+    atoms.  The synthetic data's solvent is a flat 0.4 e/A^3 (B 50) bulk, so far from the atoms the map is 0.4."""
+    cif, mtz, T, kt = files
+    r = core.run(cif=cif, mtz=mtz, region='solvent', waters='all', outdir=str(tmp_path / 'solv'), mtz_out=False, **FAST)
+    s, m = r['summary'], r['maps']
+    assert s['region'] == 'solvent' and s['vacuum_mean'] is None
+    assert abs(s['solvent_mean'] - 0.4) < 0.04, s['solvent_mean']
+    assert abs(s['bulk_k_sol'] - 0.4) < 0.03
+    inside = m['weight'] < 0.01                                        # inside the selection's envelope
+    assert inside.any() and np.abs(m['final'][inside]).max() < 0.05    # (the atoms' own density is ~1-3 there)
+    assert np.allclose(m['final'], m['weight'] * (m['fcalc'] + m['fofc']), atol=1e-6)
+    # waters left out of the selection stay in the solvent map
+    r2 = core.run(cif=cif, mtz=mtz, region='solvent', outdir=str(tmp_path / 'solv2'), mtz_out=False, **FAST)
+    w = [a.pos for res in T[0]['A'] if res.name == 'HOH' for a in res]
+    g = gemmi.FloatGrid(np.ascontiguousarray(r2['maps']['final'], np.float32), T.cell, gemmi.SpaceGroup('P 1'))
+    assert min(g.interpolate_value(p) for p in w) > 1.0
+    with pytest.raises(ValueError):
+        core.run(cif=cif, mtz=mtz, region='solvent', p1=True, chain='A', outdir=str(tmp_path / 'x'), **FAST)
 
 
 def test_command_line(files, tmp_path):

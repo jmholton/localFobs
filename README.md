@@ -112,6 +112,7 @@ All are keyword arguments of `localFobs.run` and options of the command line (`w
 | `waters` | `'none'` | `'chain'`: the waters filed under the chains; `'all'`: every water; `'near'`: every water (from any symmetry copy) within `water_dist` Å |
 | `water_dist` | `3.5` | distance for `waters='near'` |
 | `ligands` | `True` | keep the non-protein residues filed under the chains (`--no-ligands` to drop them) |
+| `region` | `'molecule'` | `'solvent'`: the inverse. Everything outside the selection's envelope: the observed density minus the selected atoms (see "The solvent region" below). Not with `p1=True` |
 
 **Editing**
 
@@ -132,13 +133,14 @@ All are keyword arguments of `localFobs.run` and options of the command line (`w
 | `mask_b_add` | `0` | Å² added to every atom's B for the envelope: a softer, wider edge |
 | `mask_hydrogens` | `False` | include H atoms in the envelope (bulk-solvent masks leave them out) |
 | `mask_lo`, `mask_hi` | `0`, `1` | weight = clip((P − lo)/(hi − lo), 0, 1); the defaults use the probability P itself |
+| `mask_occupancy` | `'full'` | `'full'`: every atom counts as if at occupancy 1, so every alternate conformer and every partial or zero-occupancy atom is inside. `'weighted'`: the modelled occupancies, with altlocs as mutually exclusive alternatives. The added-back Fcalc keeps the real occupancies either way |
 
 **Added-back density** (default: Fcalc of the selected atoms of the refined model)
 
 | option | default | what it does |
 |---|---|---|
 | `addback_model` | — | add back the Fcalc of this coordinate file instead (same cell). The envelope then follows its atoms |
-| `addback_map` | — | add back this CCP4 map instead. It must have vacuum at 0 (e.g. an Fcalc map from coordinates) and the same cell |
+| `addback_map` | — | add back this CCP4 map instead. It must have vacuum at 0 (e.g. an Fcalc map from coordinates) and the same cell. With `region='solvent'` it replaces the solvent model (a solvent map on the absolute scale, e.g. from MD) |
 | `fcalc_dmin` | data d_min | resolution of the added-back Fcalc |
 
 **Output**
@@ -173,7 +175,8 @@ recorded there and the run continues. `--rows 0-4` runs only the first five rows
 
 ## What you get (in `localFobs_out/`)
 
-File names start with `<id>[_<chains>][_P1]_<resolution>A`, e.g. `1u7r_1.15A` or `1u7r_A_P1_1.15A`.
+File names start with `<id>[_<chains>][_P1][_solvent]_<resolution>A`, e.g. `1u7r_1.15A`, `1u7r_A_P1_1.15A` or
+`1u7r_solvent_1.15A`.
 
 | file | content |
 |---|---|
@@ -208,6 +211,24 @@ map.
 In the default symmetric mode the box is cut from the whole-cell map and shows the crystal around the selection, as
 `mapmask border` does.
 
+**The solvent region** (`region='solvent'`, `--region solvent`) is the inverse of the selection: the voxels the
+model's atoms can do nothing about.
+- **Weight:** 1 − the selection's envelope, with every symmetry copy. The selection is set by `chain`, `waters` and
+  `ligands`, as usual. By default that is every chain with its ligands, so the ordered waters count as solvent.
+  With `waters='all'` they count as model.
+- **Map:** weight × (the observed density − the selected atoms). On the absolute scale, that is
+  - Fo − Fc;
+  - plus the atoms not selected (by default the waters);
+  - plus the bulk-solvent model, the same one subtracted in Fo − Fc. Its F000 is k_sol × the solvent volume.
+    Reflections missing from the mtz (such as those behind the beamstop) come from the bulk model, as the atoms'
+    Fcalc does. Without the low-order terms the solvent level would sink toward the cell's mean: on 2i6h, 5 missing
+    reflections lower it from 0.39 to 0.27 e/Å³.
+- **Inside the selection** the map is 0.
+- **Summary:** `solvent_mean` / `solvent_rms` give the density where the weight is 1.
+- **Checks:** on the self-test's synthetic data (flat bulk solvent, 0.40 e/Å³), that level comes out within 0.002
+  of the truth for 1u7r and 2i6h.
+- **Your own solvent model:** `addback_map` replaces the atoms-not-selected + bulk part with it.
+
 About the mtz: the map is the measured Fo − Fc only inside the envelope, so its structure factors are complete,
 including reflections that were never measured. SIGFP is fofc_scale × σ(Fobs)/k of the matching input reflection,
 an approximation (the envelope mixes neighbouring reflections); it is empty where nothing was measured. The free
@@ -235,12 +256,17 @@ flags are copied from the matching input reflection.
 6. **The envelope**: the probability that a point is inside the selected atoms (and, by default, their symmetry
    copies), like the bulk-solvent mask of refinement programs but soft. Heavy atoms by default; vdW radii C 1.70,
    N 1.55, O 1.52, S 1.80 Å. Both methods put a lone atom's 0.5 point near vdW + probe − shrink (1.9 Å for carbon).
-   - **Combining atoms (both methods).** Atom i leaves solvent 1 − p_i(x) and is present with probability equal to
-     its occupancy. Atoms are independent, so P = 1 − Π_i (1 − occ_i p_i).
-   - **Alternate conformers (both methods).** They are not independent, since only one is there at a time, and an
-     atom with no altloc is in all of them. P_L is computed for each altloc letter L (shared atoms + L's atoms), then
-     the letters are mixed by their local occupancy Q_L: P = Σ_L Q_L P_L + (1 − Σ_L Q_L) P_shared. Atoms with no
-     altloc but partial occupancy (a partial ligand) are one more such set.
+   - **Combining atoms (both methods).** Atom i leaves solvent 1 − p_i(x). Atoms are independent, so
+     P = 1 − Π_i (1 − p_i).
+   - **Occupancy (`mask_occupancy`).** By default (`'full'`) every atom counts as if at occupancy 1, so every
+     alternate conformer, partial ligand and zero-occupancy atom is inside. The envelope marks the voxels the model
+     could do anything about. The added-back Fcalc already carries the occupancies, so weighting the Fo − Fc by
+     occupancy as well would count them twice.
+   - **`'weighted'` instead uses the modelled occupancies.** Atom i is present with probability occ_i. Alternate
+     conformers are not independent, since only one is there at a time, and an atom with no altloc is in all of
+     them. So P_L is computed for each altloc letter L (shared atoms + L's atoms), and the letters are mixed by
+     their local occupancy Q_L: P = Σ_L Q_L P_L + (1 − Σ_L Q_L) P_shared. Atoms with no altloc but partial occupancy
+     (a partial ligand) are one more such set. A ligand at occupancy 0.6 then gets weight 0.6.
    - **`envelope='fast'` (default)**, the recipe of J. Holton's Tc_maskify. Each atom's solvent is
      exp(−w_i ρ_i(x)), where ρ_i is a smooth pseudo-atom (technetium's form factor) at B = B₀ + the atom's B.
      B₀ makes a B = 0 atom leave 1 % solvent at its centre, as Tc_maskify did; w_i puts the 0.5 point at
@@ -257,7 +283,8 @@ flags are copied from the matching input reflection.
 7. **The added-back density:** the Fcalc of the selected atoms with F000 (so vacuum is 0), to the data resolution,
    with every symmetry copy (or one copy with `p1=True`). Or another model's Fcalc, or your own vacuum-0 map.
 8. **Final map** = fcalc_scale × added-back density + fofc_scale × envelope × (Fo − Fc). With `squash=False` the
-   envelope is 1 everywhere.
+   envelope is 1 everywhere. With `region='solvent'`, the final map is (1 − envelope) × (fcalc_scale × solvent model
+   + fofc_scale × (Fo − Fc)), where the solvent model is the atoms not selected + the bulk solvent.
 9. **Output:** the CCP4 maps, then the mtz from the final map's Fourier transform.
 
 ## Things to know
@@ -281,6 +308,7 @@ flags are copied from the matching input reflection.
   the whole Fo − Fc brings back 38 % of their density, and the default envelope keeps 14 % (weight 0.34 there;
   the probe envelope keeps 13 %, weight 0.30).
   To let such density show, widen the envelope (larger `probe` − `shrink`, or `mask_b_add`), or turn `squash` off.
+  The removed density is not lost: it is in the solvent-region map (`region='solvent'`).
 - **What "observed" means here.** Inside the envelope, the final map is the observed density with everything else
   removed: other molecules and bulk solvent. Outside it, only the selection's own Fcalc tails remain.
 
@@ -288,9 +316,10 @@ flags are copied from the matching input reflection.
 
 - `python -m pytest -m "not network"`: tests that need no internet. They build a small synthetic crystal with a known
   answer (`tests/synth.py`) and check the maths, the envelope (including altlocs, partial occupancy and crevices),
-  the scale, the symmetric and P1 runs, the vacuum-0 box, phenix.refine labels, data without a model column, the mtz,
-  and the command line.
-- `python -m localFobs.selftest 1u7r A`: a check on a real PDB-REDO entry (needs internet).
+  the scale, the symmetric and P1 runs, the vacuum-0 box, the solvent region, phenix.refine labels, data without a
+  model column, the mtz, and the command line.
+- `python -m localFobs.selftest 1u7r A`: a check on a real PDB-REDO entry (needs internet). Its synthetic test
+  includes the solvent region against a known bulk solvent.
 - Both run on GitHub Actions for every push: Linux, macOS and Windows, Python 3.9-3.13.
 - Results on real data (75 PDB-REDO entries and more): `TESTED.md`.
 

@@ -1,5 +1,44 @@
 # Tests (2-4 Dec 2026)
 
+## Version 0.5.0 (4 Dec): full-occupancy envelope, and the solvent region
+
+- `mask_occupancy='full'` (new default) builds the envelope as if every atom were at occupancy 1: all conformers,
+  partial and zero-occupancy atoms. `'weighted'` is the 0.4 behaviour.
+- `region='solvent'` is the inverse: (1 − envelope) × (observed density − the selected atoms).
+
+Local checks [measured]:
+- **Offline suite:** 33 tests pass. New tests:
+  - the full-occupancy envelope equals the same atoms written at occupancy 1;
+  - the solvent region on the synthetic crystal: level 0.4 e/Å³ (its bulk), zero inside the selection, and the
+    waters left out of the selection stay in it.
+- **Self-test, 1u7r:** ALL PASSED. Its synthetic test now also checks the solvent region against its truth.
+- **Full vs weighted envelope** (whole crystal; `tests_local/check_v050.py`):
+
+  | | altloc atoms | partial, no altloc | mean weight, full / weighted | points where full − weighted > 0.05 | largest difference |
+  |---|---|---|---|---|---|
+  | 1u7r | 30 | 28 | 0.689 / 0.678 | 5.9 % | 0.62 |
+  | 2i6h | 609 | 2 | 0.596 / 0.576 | 10.0 % | 0.66 |
+
+- **Synthetic test, full vs weighted occupancy:**
+  - 1u7r: the same (err ratio 0.705 / 0.704, recovered 0.142 / 0.142).
+  - 2i6h: err ratio 0.674 / 0.665, recovered 0.109 / 0.102, weight at the deleted atoms 0.30 / 0.26. The fuller
+    envelope keeps a little more of both signal and noise.
+- **Solvent region, synthetic (truth: flat bulk 0.40 e/Å³, B 50):**
+
+  | | level where the weight is 1, ours / truth | correlation with the truth | rms error / rms truth |
+  |---|---|---|---|
+  | 1u7r | 0.397 / 0.400 | 0.949 | 0.25 |
+  | 2i6h | 0.399 / 0.400 | 0.978 | 0.16 |
+
+  The truth includes every reflection to d_min. The bulk model has to fill the reflections the mtz lacks: 2i6h
+  lacks 5 low-resolution ones. Before that fill, the real 2i6h level was 0.27 e/Å³; with it, 0.39 (k_sol 0.396).
+- **Solvent region, real data:** the level where the weight is 1:
+  - 1u7r: 0.431 ± 0.061 e/Å³ (k_sol 0.455), on 3.2 % of the cell;
+  - 2i6h: 0.390 ± 0.058 (k_sol 0.396), on 14.5 % of the cell.
+
+  With waters in the selection (`waters='all'`), these are 0.425 and 0.391.
+- **Not re-run with 0.5.0:** the 75 entries and the cluster battery.
+
 ## Version 0.4.0 (4 Dec): a fast default envelope
 
 The default envelope is now `envelope='fast'`, the recipe of Tc_maskify. Each atom's solvent is

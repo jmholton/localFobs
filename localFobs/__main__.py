@@ -27,6 +27,9 @@ def build_parser(prog='localFobs'):
                    help='ordered waters kept: none, those filed under the chains, all, or every water near the selection')
     g.add_argument('--water-dist', type=float, default=3.5, help='distance for --waters near (A)')
     g.add_argument('--no-ligands', dest='ligands', action='store_false', help='leave out non-polymer residues')
+    g.add_argument('--region', choices=['molecule', 'solvent'], default='molecule',
+                   help="molecule (default): the selection's density; solvent: the inverse, everything outside the "
+                   "selection's envelope (observed density minus the selected atoms; not with --p1)")
     g = p.add_argument_group('editing')
     g.add_argument('--no-squash', dest='squash', action='store_false',
                    help='keep all of Fo-Fc, far-away features included (default: only inside the envelope)')
@@ -43,6 +46,9 @@ def build_parser(prog='localFobs'):
     g.add_argument('--mask-hydrogens', action='store_true', help='include H atoms in the envelope')
     g.add_argument('--mask-lo', type=float, default=0.0, help='weight = clip((P - lo)/(hi - lo)) (default 0)')
     g.add_argument('--mask-hi', type=float, default=1.0, help='(default 1)')
+    g.add_argument('--mask-occupancy', choices=['full', 'weighted'], default='full',
+                   help='full (default): every atom as if at occupancy 1, all conformers; weighted: the modelled '
+                   'occupancies')
     g = p.add_argument_group('added-back density (default: Fcalc of the selected atoms)')
     g.add_argument('--addback-model', help='add back the Fcalc of this coordinate file instead')
     g.add_argument('--addback-map', help='add back this CCP4 map (vacuum at 0, same cell) instead')
@@ -78,9 +84,10 @@ def kwargs_from(a):
     return dict(chain=a.chain, p1=a.p1, download_dir=a.download_dir,
                 fobs_label=a.fobs_label, sigf_label=a.sigf_label, fcalc_label=a.fcalc_label,
                 phicalc_label=a.phicalc_label, free_label=a.free_label, free_value=a.free_value,
-                waters=a.waters, water_dist=a.water_dist, ligands=a.ligands, squash=a.squash,
+                waters=a.waters, water_dist=a.water_dist, ligands=a.ligands, region=a.region, squash=a.squash,
                 fofc_scale=a.fofc_scale, fcalc_scale=a.fcalc_scale, free=a.free, envelope=a.envelope, probe=a.probe, shrink=a.shrink,
                 mask_b_add=a.mask_b_add, mask_hydrogens=a.mask_hydrogens, mask_lo=a.mask_lo, mask_hi=a.mask_hi,
+                mask_occupancy=a.mask_occupancy,
                 addback_model=a.addback_model, addback_map=a.addback_map, fcalc_dmin=a.fcalc_dmin,
                 box_margin=a.box, write_all=not a.final_only,
                 mtz_out=False if a.no_mtz else (a.mtz_out or True), f_out=a.f_out, sigf_out=a.sigf_out,

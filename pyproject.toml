@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "localFobs"
-version = "0.4.0"
+version = "0.5.0"
 description = "Edited absolute-scale electron density (vacuum 0) and its structure factors from PDB-REDO, refmac or phenix.refine files"
 readme = "README.md"
 license = {text = "MIT"}
