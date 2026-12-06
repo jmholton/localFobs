@@ -338,6 +338,28 @@ def test_solvent_region(files, tmp_path, sym_run):
         core.run(cif=cif, mtz=mtz, region='solvent', p1=True, chain='A', outdir=str(tmp_path / 'x'), **FAST)
 
 
+def test_monomer_file_that_fails_to_read(tmp_path, monkeypatch):
+    """A residue whose file is in the library must be read (retried); one with no file is left out quietly."""
+    (tmp_path / 'a').mkdir()
+    (tmp_path / 'a' / 'ALA.cif').write_text('data_comp_ALA\n')
+    calls = []
+
+    class Lib:
+        def __init__(self, monomers):
+            self.monomers = monomers
+
+    def flaky(path, names, ignore_missing=False):          # ALA fails to read the first time only
+        calls.append(1)
+        return Lib({} if len(calls) == 1 else {'ALA': 1})
+
+    monkeypatch.setattr(core.gemmi, 'read_monomer_lib', flaky)
+    assert 'ALA' in core.read_monomers(str(tmp_path), ['ALA', 'XYZ'], wait=0).monomers   # XYZ: no file
+    assert len(calls) == 2
+    monkeypatch.setattr(core.gemmi, 'read_monomer_lib', lambda path, names, ignore_missing=False: Lib({}))
+    with pytest.raises(RuntimeError, match='ALA'):
+        core.read_monomers(str(tmp_path), ['ALA', 'XYZ'], wait=0)
+
+
 def test_command_line(files, tmp_path):
     cif, mtz, T, kt = files
     out = str(tmp_path / 'cli')

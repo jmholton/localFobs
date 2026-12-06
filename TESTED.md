@@ -1,4 +1,13 @@
-# Tests (2-4 Dec 2026)
+# Tests (2-5 Dec 2026)
+
+## Version 0.5.1 (5 Dec): a monomer file that fails to read is an error
+
+- **What changed:** if a residue's monomer file is in the library but can't be read, the read is now retried
+  (`read_monomers`). If it still fails, the run stops. In 0.5.0 that residue just got no riding H.
+- **Offline suite:** 34 tests pass. The new test fakes a read that fails once (it is retried) and one that always
+  fails (an error). A residue with no file at all is still left out quietly.
+- **CCP4 library:** CCP4 9's monomer library adds the same 3463 riding H to 6cyh as the downloaded files did
+  [measured].
 
 ## Version 0.5.0 (4 Dec): full-occupancy envelope, and the solvent region
 
@@ -37,7 +46,37 @@ Local checks [measured]:
   - 2i6h: 0.390 ± 0.058 (k_sol 0.396), on 14.5 % of the cell.
 
   With waters in the selection (`waters='all'`), these are 0.425 and 0.391.
-- **Not re-run with 0.5.0:** the 75 entries and the cluster battery.
+Cluster re-run with 0.5.0 [measured]:
+- **The 75 entries:** 75/75 in P1 and 75/75 with symmetry. R, R_free, R_fit and the electron counts are
+  identical to 0.4.0 in both modes. The envelope is wider:
+  - mean weight +0.002 in P1 and +0.011 with symmetry (median); at most +0.07 (7avg, 7p6m, 5sop: alternate
+    conformers);
+  - Fo-Fc kept: +12 e per entry in P1, +60 e with symmetry (medians; up to +125 and +1067).
+  - Vacuum level unchanged: |mean| ≤ 0.0006 e/Å³.
+- **Battery:** 195 tasks under each of two pythons (3.11 / gemmi 0.7.5 / numpy 2.4; 3.9 / gemmi 0.7.3 /
+  numpy 1.26), with no errors. The two agree on all 312 numbers compared.
+  - **Synthetic tests:** as in 0.4 except for 9mzb's low recovery (as before). The err ratio is 0.618-0.874 and
+    the weight at the deleted atoms 0.32-0.58 (0.4: 0.31-0.58).
+  - **Box checks:** the P1 box checks pass on all 60, and the box checks on all 75 entries.
+  - **Solvent region, synthetic (12 entries):** the level is within 0.002 of the truth, with correlation
+    0.91-0.999.
+  - **Solvent region, real data:** the level where the weight is 1:
+
+    | | solvent level | with `waters='all'` | k_sol |
+    |---|---|---|---|
+    | 1u7r | 0.431 ± 0.061 | 0.425 ± 0.056 | 0.455 |
+    | 2q3g | 0.418 ± 0.076 | 0.402 ± 0.059 | 0.393 |
+    | 3t94 | 0.401 ± 0.053 | 0.403 ± 0.052 | 0.409 |
+    | 5sop | 0.352 ± 0.089 | 0.358 ± 0.083 | 0.371 |
+
+  - **Over threshold (one value):** the vacuum level of 2q3g with the soft envelope (probe 1.4, shrink 0.6,
+    B + 20) and symmetry: 0.015 e/Å³ (0.4: 0.003). There the envelope covers 90 % of the cell. What is left
+    below 0.001 is small pockets between copies that still hold the tails of nearby atoms [inferred].
+- **First attempt:** the cluster's file system gave I/O errors during the first attempt.
+  - 3 rows and 2 battery tasks failed. These were re-run.
+  - Twice, a standard residue's monomer file (ASN, PHE) failed to read. The run went on without those riding H
+    and noted "not in the library": 73-80 fewer H, R_work +0.001. The re-runs are the numbers above.
+  - Times from that attempt are not meaningful: the same rows took 3-10 s when re-run.
 
 ## Version 0.4.0 (4 Dec): a fast default envelope
 

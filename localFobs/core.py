@@ -36,13 +36,14 @@ import itertools
 import json
 import os
 import shutil
+import time
 import urllib.error
 import urllib.request
 
 import numpy as np
 import gemmi
 
-__version__ = '0.5.0'
+__version__ = '0.5.1'
 # 0.2: probability mask (vdW + B + occupancy) replaced the Tc pseudo-atoms.
 # 0.3: crystal symmetry by default (P1 one-molecule optional); solvent-excluded envelope (probe / shrink);
 #      phenix.refine files; settable input / output labels; mtz output; squash on/off; scale factors;
@@ -299,16 +300,31 @@ def monomer_dir_for(st, monlib=None, cache='pdbredo/monomers'):
     return fetch_monomers(names, cache), 'monomer files fetched to %s' % cache
 
 
+def read_monomers(monlib_dir, names, tries=3, wait=5.0):
+    """gemmi's monomer library for these residue names.  A name with no file in the library is left out (an
+    unusual ligand).  A name whose file is there must be read: a failed read (a flaky network file system) would
+    otherwise drop that residue's riding H without a word.  The read is tried again, then it is an error."""
+    for attempt in range(tries):
+        try:
+            monlib = gemmi.read_monomer_lib(monlib_dir, names, ignore_missing=True)
+        except TypeError:
+            monlib = gemmi.read_monomer_lib(monlib_dir, names)
+        lost = [n for n in names if n not in monlib.monomers
+                and os.path.isfile(os.path.join(monlib_dir, *_monomer_path(n).split('/')))]
+        if not lost:
+            return monlib
+        if attempt + 1 < tries:
+            time.sleep(wait)
+    raise RuntimeError('monomer files for %s are in %s but could not be read' % (' '.join(lost), monlib_dir))
+
+
 def add_hydrogens(st, monlib_dir):
     """Add riding hydrogens in place (gemmi + monomer library; waters keep none).  PDB-REDO refines with
     riding H but deposits the model without them, so refmac's FC_ALL contains H that the file does not.
     Residues missing from the library (unusual ligands) are set aside and put back without H.
     Returns (number of H, list of residue names left without H)."""
     names = sorted({r.name for ch in st[0] for r in ch})
-    try:
-        monlib = gemmi.read_monomer_lib(monlib_dir, names, ignore_missing=True)
-    except TypeError:
-        monlib = gemmi.read_monomer_lib(monlib_dir, names)
+    monlib = read_monomers(monlib_dir, names)
     missing = sorted(n for n in names if n not in monlib.monomers)
     held = []
     if missing:

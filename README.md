@@ -35,12 +35,18 @@ pip install -e .
 
 or just `pip install gemmi numpy` and run the code from this folder.
 
-That is all. No CCP4, no phenix, no shell scripts.
+You don't need phenix or shell scripts, and CCP4 is optional, but use it if you have it.
 - **Hydrogens:** PDB-REDO refines with riding hydrogens but deposits the model without them. localFobs puts them
-  back using the CCP4 monomer library's residue descriptions. If you have CCP4 (`$CLIBD_MON`), that library is used.
-  If not, the few files each entry needs are downloaded automatically from github.com/MonomerLibrary/monomers into
-  `pdbredo/monomers/`: a 4 MB link list once, then a few kB per residue type. A model that already has H (phenix
-  usually writes them) keeps its own.
+  back using the CCP4 monomer library's residue descriptions.
+  - **With CCP4:** CCP4's setup script sets `$CLIBD_MON`, and localFobs uses that library. This is the expected
+    setup, and it needs no internet.
+  - **Without CCP4:** the few files each entry needs are downloaded automatically from
+    github.com/MonomerLibrary/monomers into `pdbredo/monomers/`: a 4 MB link list once, then a few kB per residue
+    type.
+  - **If a file can't be read:** if a residue's file is in the library but won't read (a network disk that hiccups),
+    the read is retried. If it still fails, the run stops with an error rather than quietly leaving that residue's H
+    out.
+  - **H already in the model:** a model that already has H (phenix usually writes them) keeps its own.
 - **Check the install:**
 
   ```bash
