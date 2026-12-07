@@ -1,4 +1,4 @@
-# Tests (2-5 Dec 2026)
+# Tests (2-6 Dec 2026)
 
 ## Version 0.5.1 (5 Dec): a monomer file that fails to read is an error
 
@@ -8,6 +8,19 @@
   fails (an error). A residue with no file at all is still left out quietly.
 - **CCP4 library:** CCP4 9's monomer library adds the same 3463 riding H to 6cyh as the downloaded files did
   [measured].
+- **Cluster re-run (5-6 Dec), with CCP4's library instead of downloaded files:**
+  - The 75 entries ran 75/75 in both P1 and symmetric mode. Every number matches 0.5.0 exactly: riding H, R, R_fit,
+    electrons, weight, squashed Fo-Fc, vacuum level and map maximum (maximum difference 0) [measured].
+  - The battery under python 3.11 / gemmi 0.7.5: 195 tasks, 0 errors. The summary is the same as 0.5.0's [measured]:
+    - the only failing check is still 9mzb's low recovery;
+    - 60 P1 box checks pass;
+    - the solvent levels are the same;
+    - the 2q3g envelope_soft vacuum level is still 0.0146.
+  - The battery under python 3.9 / gemmi 0.7.3: 195 tasks, 0 errors. All 312 numbers it shares with python 3.11
+    are equal [measured].
+  - The runs were slow: P1 median 361 s per entry, against 25 s in 0.5.0. The cause is the cluster, not this
+    version. After a reboot, only two nodes were taking jobs, and every process on them was waiting on the network
+    file system: python using 0-7 min of CPU over 20-80 min, and the same for unrelated CCP4 jobs on those nodes [measured].
 
 ## Version 0.5.0 (4 Dec): full-occupancy envelope, and the solvent region
 
